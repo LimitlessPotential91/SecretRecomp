@@ -52,6 +52,8 @@ def patch_title(folder):
     query = " extern unsigned pc_overrides(void);"
     level = query + " unsigned level=pc_overrides()>>8;"
     sync = " extern void pc_sync_level(unsigned,GuestFunction,int);"
+    def event(name):
+        return f' extern void pc_result_event(const char *); pc_result_event("{name}");'
     audio = " extern void pc_menu_audio(GuestFunction,int); pc_menu_audio(f_800bb7f0,"
     # This branch replaces the gesture predicate for the local player only.
     # Keep the original condition for the remaining players.
@@ -129,6 +131,18 @@ def patch_title(folder):
          query + " if (cpu.lr==0x801b92f0u && (pc_overrides()&1)) { cpu.r[3]=0xffffffffu; return; }"),
         ("part0056.c", "cpu.r[0] = rd32((cpu.r[3] + 2576));",
          level + " if (level) cpu.r[0]=level;"),
+        # One-shot transitions shared by the goal and results screens.
+        ("part0032.c", "L_80122e10:;", event("Mission goal accepted")),
+        ("part0029.c", "L_80116474:;", event("Results intro ready")),
+        ("part0023.c", "void f_800f01d0(void) { POLL();", event("Results advance requested")),
+        # The results screen transfers score, mission and bonus XP to
+        # the real profile in increments. A forced level masks those
+        # level-ups from readers while SP and thresholds keep advancing.
+        # Clear only the results object's XP inputs before it copies them
+        # into the animated counters. Leave score and clear flags intact.
+        ("part0064.c", "L_8020a04c:;",
+         event("Results XP setup") + query + " if (pc_overrides()>>8) { wr32(cpu.r[29]+12,0);"
+         " wr32(cpu.r[29]+16,0); wr32(cpu.r[29]+20,0); }"),
     ]
     for name, anchor, suffix in hooks:
         code = anchor + suffix

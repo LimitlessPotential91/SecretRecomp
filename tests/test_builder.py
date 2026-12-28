@@ -58,6 +58,7 @@ class BuilderTests(unittest.TestCase):
                        "cpu.lr = 0x800cee48u; f_8008b950();\nif (cr_bit(2)) { goto L_800ceeac; }")
         (self.folder / "part0043.c").write_text("void f_801777b0(void) { POLL(); }")
         (self.folder / "part0023.c").write_text(
+            "void f_800f01d0(void) { POLL(); }\n"
             "void f_800f0f10(void) { POLL();\n"
             "L_800f144c:;\ncpu.r[3] = (uint32_t)(int8_t)cpu.r[31];\n"
             "cpu.r[0] = rd8((cpu.r[30] + 32));\ncpu.r[0] = (uint32_t)(int8_t)cpu.r[0];\n"
@@ -76,6 +77,10 @@ class BuilderTests(unittest.TestCase):
         (self.folder / "part0035.c").write_text("wr32((cpu.r[3] + 68), cpu.r[9]);\nvoid f_80134334(void) { POLL(); }")
         (self.folder / "part0052.c").write_text("void f_801bb544(void) { POLL(); }")
         (self.folder / "part0056.c").write_text("cpu.r[0] = rd32((cpu.r[3] + 2576));")
+        xp = self.folder / "part0064.c"
+        xp.write_text("L_8020a04c:;\ncpu.r[0] = rd32((cpu.r[29] + 12));")
+        (self.folder / "part0032.c").write_text("L_80122e10:;")
+        (self.folder / "part0029.c").write_text("L_80116474:;")
         original = ("void f_8017f5dc(void) { POLL(); }\n"
                     "cpu.lr = 0x8017f5e0u; f_801795bc();\n"
                     "L_8017a364:;\ncpu.r[4] = cpu.r[3] + cpu.r[9];\ncpu.r[0] = rd8((cpu.r[4] + 4));\n"
@@ -84,6 +89,11 @@ class BuilderTests(unittest.TestCase):
         for _ in range(2):
             integrate.patch_title(self.folder)
         self.assertEqual(file.read_text().count("pc_options_row(rd32"), 1)
+        self.assertEqual(xp.read_text().count("if (pc_overrides()>>8)"), 1)
+        for unit in ("0023", "0029", "0032", "0064"):
+            self.assertEqual((self.folder / f"part{unit}.c").read_text().count('pc_result_event("'), 1)
+        for offset in (12, 16, 20):
+            self.assertEqual(xp.read_text().count(f"wr32(cpu.r[29]+{offset},0)"), 1)
         self.assertEqual(file.read_text().count("pc_overrides()&1"), 2)
         self.assertEqual((self.folder / "part0052.c").read_text().count("0x801b92f0u && (pc_overrides()&1)"), 1)
         self.assertEqual((self.folder / "part0004.c").read_text().count("pc_overrides()&2"), 5)

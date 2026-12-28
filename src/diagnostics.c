@@ -26,6 +26,15 @@ static _Atomic int active;
 static _Atomic unsigned ticks[2];
 static _Atomic(const char *) stages[2]={"startup","startup"};
 
+// A mission can stop progressing while both frame counters keep moving.
+// Record the title's transitions separately from the frame watchdog.
+void pc_result_event(const char *event) {
+    if (!active) return;
+    unsigned flags=pc_overrides();
+    fprintf(stderr,"[game frame %u] %s. Missions %u, skills %u, level override %u\n",
+            atomic_load(&ticks[1]),event,flags&1,(flags>>1)&1,flags>>8);
+}
+
 // Callers supply string literals. No observer access to game memory or
 // mutable UI state, even if a thread is blocked in a driver call.
 void pc_stage(int guest,const char *stage) {
