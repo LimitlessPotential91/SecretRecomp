@@ -2,6 +2,15 @@
 
 An experimental native Windows and Linux port for **Sonic and the Secret Rings, USA, revision 0**. The builder accepts a local Wii **RVZ or ISO** with disc ID `RSRE8P`. The game and generated game code are excluded from the source package.
 
+> [!NOTE]
+> **AI-Assisted Development Disclaimer**
+>
+> This project is developed with significant use of AI-assisted coding tools and is primarily a "vibe-coded" passion project.
+>
+> Full releases undergo extensive testing prior to publication. However, pre-release builds undergo less rigorous testing and should generally be considered unstable.
+>
+> Constructive feedback, bug reports, code reviews and community contributions are welcomed and encouraged.
+
 ## Current Testing Status
 
 Secret Recomp is currently in active development. Bugs, crashes, graphical issues and gameplay inconsistencies may occur.
