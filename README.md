@@ -2,6 +2,28 @@
 
 An experimental native Windows and Linux port for **Sonic and the Secret Rings, USA, revision 0**. The builder accepts a local Wii **RVZ or ISO** with disc ID `RSRE8P`. The game and generated game code are excluded from the source package.
 
+## Current Testing Status
+
+Secret Recomp is currently in active development. Bugs, crashes, graphical issues and gameplay inconsistencies may occur.
+
+### Platform compatibility
+
+| Platform | Testing status |
+|---|---|
+| Linux | 🟡 Experimental |
+| Windows | ⚪ Untested |
+
+### Game mode compatibility
+
+| Game mode | Testing status |
+|---|---|
+| Story Mode | 🟡 Runs — full playthrough not yet completed |
+| Party Mode | ⚪ Untested |
+
+The ability to launch the game or enter a game mode does not guarantee full compatibility or completion. Further testing is required before either platform or game mode can be considered fully supported.
+
+Bug reports and compatibility feedback are welcome through the GitHub Issues section.
+
 ## Installation and building
 
 Use a 64-bit PC with AVX2, BMI and FMA, Python 3.10+ with Tk, Git and at least 9 GB of free space. First build needs network access to get the pinned recompiler and a checksum-verified disc extractor. No disc data is uploaded. Source paths may contain spaces. The output directory must be writable and the game must be closed during rebuilding.
@@ -25,7 +47,7 @@ Install Git, Python for Windows with Tk and [MSYS2](https://www.msys2.org/). In 
 pacman -S --needed mingw-w64-clang-x86_64-{clang,llvm,lld,ninja,glfw,sdl3,sdl3-ttf,vulkan-headers,vulkan-loader,shaderc}
 ```
 
-Use `C:\msys64` or set `MSYS2_ROOT` to the MSYS2 installation folder. Open **Builder.bat** from Windows with native Python on PATH. The builder targets `build\SecretRings.exe` with `title.dll` and its required CLANG64 libraries. Windows execution is unverified.
+Use `C:\msys64` or set `MSYS2_ROOT` to the MSYS2 installation folder. Open **Builder.bat** from Windows with native Python on PATH. The builder targets `build\SecretRings.exe` with `title.dll` and its required CLANG64 libraries. Windows execution is currently untested.
 
 ### Builder
 
