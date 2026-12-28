@@ -4,6 +4,21 @@
 
 The Linux executable is `build/SecretRings`. Rebuild the executable and title library together with `./Builder.sh --rebuild`. The source-only package is `SecretRecomp-source.zip`.
 
+### December 28 • Soul orbs and homing reticle
+
+- Traced the orb trails in Pirate Storm and Sand Oasis. The game rebuilds textured triangles facing the camera. Matching exact vertices lost the history each tick. The shared renderer now matches immediate additive triangles using the texture, UVs and nearby world centres. Each previous sprite can supply one match. Extra views interpolate the three positions in camera space without changing simulation or blending images.
+- Pirate Storm's reticle uses ten screen-space pieces and an optional glow. Centre the widescreen correction on the target and cancel HUD edge anchoring. Interpolate compatible pieces together. Reset on a missing reticle, a layout change or a centre jump of 64 game pixels or more.
+- Used private Pirate Storm start and orb placement fixtures. Compared Linux Vulkan captures at 30 and 60 fps. A diagnostic build measured 390 midpoint X positions of matched orbs at 60 fps, all within 0.0001 camera units of the mean of the endpoints. The 30 fps run generated no intermediate samples. No fixture data or trace code is packaged.
+- Tested the rebuilt MSYS2 Windows executable with Vulkan at 16:9 and 60 fps under Wine. The reticle stayed centred on the green enemy at the first ship gap during two captured locks. Native Windows hardware and the exact intermittent case on the reported enemy remain unverified.
+- Motion tests cover reordered and newly visible orbs at 60 and 120 fps, reticle glow changes, large target switches and reacquisition. The Linux rebuild, strict compile, motion tests, 13 Python tests, native smoke, menu and diagnostic checks passed.
+
+### December 28 • Pirate Storm results investigation
+
+- Tested Go for the Goal with a new profile, both unlocks and level 50. Shortened private copies moved either the goal or the start. The original goal on the final ship produced Mission Complete and the score screen on Linux and with the MSYS2 Windows executable under Wine. The reported pre-results stall did not reproduce. Native Windows and a full uninterrupted route remain unverified.
+- Separately reproduced inconsistent reward state in a private test with XP set to 563,500 before the 7,000 award. Internal level reached 51, while the override still returned 50. The shared XP setup now clears all three awards while a level is forced. This change occurs after the score screen, so it does not establish a cause for a missing score screen.
+- Crash and Hang Logging records goal acceptance, results intro readiness, advance and XP setup with frame numbers and progression flags. All four appeared in the Windows Pirate Storm run and in Linux Sand Oasis runs. Both Sand Oasis tests used early goals and both unlocks. With level override off, the original 7,000 mission bonus transferred normally. With level 50 forced, the test reached the special book reward without awarding XP.
+- Passed 13 Python tests, motion checks, strict compiler checks, Linux startup, menu, diagnostic and save tests. Rebuilt the Linux runtime, Windows executable and both launchers. Test changes to stage data and XP stayed in private fixtures.
+
 ### December 28 • Windows Vulkan 1.4.370 build fix
 
 - Corrected the previous diagnosis. The earlier MSYS2 test had used Vulkan 1.4.317. In CLANG64 package 1~1.4.370.0-1 the registry marks device extension 164 permanently disabled. The generated headers omit the feature structure and structure type even when beta extensions are enabled. Windows Clang 23.1.8 with -H confirmed inclusion of vulkan.h, vulkan_core.h and vulkan_beta.h from the same CLANG64 directory before and after the patch. The previous code reproduced the three reported errors with all four build definitions.
