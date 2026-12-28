@@ -53,3 +53,35 @@ class DependencyTests(unittest.TestCase):
     def test_named_error(self):
         with self.assertRaisesRegex(RuntimeError, "missing-tool"):
             builder.executable("missing-tool", {"PATH": str(self.root)})
+
+    def test_first_compiler_error_survives_parallel_output(self):
+        import sys
+        error = "gx_vulkan_device.c:198:3: error: unknown type name"
+        script = f"print({error!r}); print('other object\\n'*25); print('ninja: build stopped'); exit(1)"
+        with patch.object(builder, "LOCAL", self.root):
+            with self.assertRaisesRegex(RuntimeError, error):
+                builder.run([sys.executable, "-c", script])
+        self.assertIn("ninja: build stopped", (self.root / "build.log").read_text())
+
+    def test_install_and_reuse_windows_vulkan_pair(self):
+        prefix = self.root / "msys64/clang64"
+        bash = prefix.parent / "usr/bin/bash.exe"
+        commands = []
+
+        def simulate(command, cwd):
+            if not bash.exists():
+                bash.parent.mkdir(parents=True)
+                bash.touch()
+            else:
+                commands.append(command[-1])
+
+        with patch.object(deps, "download") as fetch:
+            deps.install_windows(prefix, simulate, lambda _: None)
+            self.assertEqual(fetch.call_count, 3)
+            pair = next(c for c in commands if c.startswith("pacman -U"))
+            self.assertEqual(pair.count("1~1.4.370.0-1"), 2)
+            self.assertNotIn("vulkan", commands[-1])
+            commands.clear()
+            deps.install_windows(prefix, simulate, lambda _: None)
+            self.assertEqual(fetch.call_count, 3)
+            self.assertFalse(any("-Syu" in c or "-U" in c for c in commands))

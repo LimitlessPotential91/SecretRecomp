@@ -4,6 +4,7 @@ import hashlib
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import subprocess
 import sys
@@ -62,7 +63,9 @@ def environment():
     env["PYTHONUTF8"] = "1"
     sdk = LOCAL / "sdk/usr"
     if WINDOWS:
-        env.pop("VULKAN_SDK", None)
+        # Use only the selected CLANG64 sysroot, including for cached builds.
+        for name in ("VULKAN_SDK", "CPATH", "C_INCLUDE_PATH", "LIBRARY_PATH"):
+            env.pop(name, None)
         env["MSYS2_ROOT"] = str(MSYS.parent)
         env["MSYSTEM"] = "CLANG64"
         env["PATH"] = os.pathsep.join([str(MSYS / "bin"), env["PATH"], str(MSYS.parent / "usr/bin")])
@@ -94,20 +97,27 @@ def run(command, cwd=ROOT, log=None):
                                     creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
         except OSError as exc:
             raise RuntimeError(f"Cannot start {cmd[0]} in {cwd}: {exc}") from exc
+        first_error = []
         last = []
         for line in proc.stdout:
             stream.write(line)
             last = last[-8:] + [line]
+            if not first_error and re.search(r"\b(?:fatal )?error(?: [A-Z]+\d+)?:", line, re.I):
+                first_error.append(line)
+            elif first_error and len(first_error) < 4 and line.startswith((" ", "\t")):
+                first_error.append(line)
             if log and line.startswith("["):
                 log(line.strip()[:100])
+        proc.stdout.close()
         if proc.wait():
-            raise RuntimeError(f"{cmd[0]} failed ({proc.returncode})\n" + "".join(last)[-1200:] + "\nSee .local/build.log for details.")
+            details = "".join(first_error)[:1200] if first_error else "".join(last)[-1200:]
+            raise RuntimeError(f"{cmd[0]} failed ({proc.returncode})\n{details}\nSee .local/build.log for details.")
 
 
 def windows_rules(text, prefix):
     # Set the feature guard before *any* forced or indirect Vulkan include.
     text = text.replace("-DGX_WITH_VULKAN", "-DVK_ENABLE_BETA_EXTENSIONS -DGX_WITH_VULKAN")
-    if (prefix / "lib/libvulkan.dll.a").exists():
+    if (prefix / "lib/libvulkan.dll.a").exists() and not (prefix / "lib/libvulkan-1.dll.a").exists():
         text = text.replace("-lvulkan-1.dll", "-lvulkan")
     else:
         text = text.replace("-lvulkan-1.dll", "-lvulkan-1")
@@ -141,6 +151,11 @@ def prepare(log, auto=False):
     if WINDOWS:
         run([MSYS / "bin/llvm-objdump.exe", "--version"])
         run([MSYS / "bin/ld.lld.exe", "--version"])
+        # Record resolved versions without requiring a working package manager on rebuild.
+        packages = MSYS.parent / "var/lib/pacman/local"
+        with (LOCAL / "build.log").open("a", encoding="utf8") as stream:
+            for package in sorted(packages.glob("mingw-w64-clang-x86_64-*")):
+                stream.write(package.name + "\n")
     if not (ENGINE / ".git").exists():
         log("Fetching the Wii Recomp source")
         run(["git", "init", "-q", str(ENGINE)])

@@ -265,6 +265,13 @@ static int initialized[2];""")
         text = change(text, "void gx_present(void)", '#include "gx_switch.h"\nvoid gx_present(void)')
         text = change(text, "  gx_copy_frame_shown();", "  gx_copy_frame_shown();\n  pc_reconfigure();")
     if name == "gx_vulkan_device.c":
+        text = change(text, '#include "gx_vulkan.h"', '#include "gx_vulkan.h"\n#include "vk_portability.h"')
+        start = text.index("  VkPhysicalDevicePortabilitySubsetFeaturesKHR portability")
+        end = text.index("  vk_check(vkCreateDevice(", start)
+        text = text[:start] + """  PcPortabilityFeatures portability;
+  if (device_has_extension(vk.physical, PORTABILITY_SUBSET))
+    pc_enable_portability(vk.physical, &info, extensions, &portability);
+""" + text[end:]
         text = change(text, "    if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && presents)",
                       "    if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && presents)")
         text = change(text, "  const char **needed = window ? glfwGetRequiredInstanceExtensions(&window_extensions) : 0;", """

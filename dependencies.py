@@ -11,6 +11,11 @@ import urllib.request
 
 WINDOWS = sys.platform == "win32"
 WIN_PACKAGES = "clang llvm llvm-tools lld ninja cmake glfw sdl3 sdl3-ttf vulkan-headers vulkan-loader shaderc winpthreads 7zip"
+# Pacman version 1~1.4.370.0-1 uses a tilde in the archive filename.
+VULKAN_PACKAGES = {
+    "vulkan-headers": "ed7e0a87a3292d1665a1c41202d1227679e85bf80aca40b9ad653e0de1a95113",
+    "vulkan-loader": "3280a9664681d523bc884ed049481c4c4b802cb4740ead41bb70fcbbb555c2f0",
+}
 FEDORA = "git gcc clang ninja-build cmake glfw-devel SDL3-devel SDL3_ttf vulkan-headers vulkan-loader-devel libshaderc-devel libglvnd-devel bluez-libs-devel alsa-lib-devel"
 ARCH = "git base-devel clang ninja cmake glfw sdl3 sdl3_ttf vulkan-headers vulkan-icd-loader shaderc libglvnd bluez-libs alsa-lib"
 DEBIAN = "git build-essential clang ninja-build cmake libglfw3-dev libsdl3-dev libsdl3-ttf0 libvulkan-dev libshaderc-dev libgl-dev libbluetooth-dev libasound2-dev"
@@ -47,6 +52,7 @@ def find_dolphin(local, env):
 def install_windows(msys, run, log):
     root = msys.parent
     bash = root / "usr/bin/bash.exe"
+    pending = root / ".secret-recomp-setup"
     fresh = not bash.exists()
     if fresh:
         if root.name != "msys64":
@@ -57,17 +63,28 @@ def install_windows(msys, run, log):
         archive = root.parent / "msys-base.exe"
         download(MSYS_URL, archive, MSYS_HASH, log)
         run([archive, "-y", "-o" + str(root.parent)], root.parent)
+        pending.touch()
     if not bash.exists():
         raise RuntimeError(f"MSYS2 setup did not produce {bash}.")
 
     def shell(script):
         run([bash, "-lc", script], root)
-    log("Updating MSYS2 and installing CLANG64 packages")
-    if fresh or root.name == "msys64" and root.parent.name == ".local":
+    log("Checking MSYS2 and installing CLANG64 packages")
+    requested = WIN_PACKAGES.split()
+    if pending.exists():
         shell("pacman -Syu --noconfirm")
         shell("pacman -Syu --noconfirm")
-    packages = " ".join("mingw-w64-clang-x86_64-" + p for p in WIN_PACKAGES.split())
+        # Install a tested pair together. Do not downgrade existing toolchains.
+        archives = []
+        for package, digest in VULKAN_PACKAGES.items():
+            name = f"mingw-w64-clang-x86_64-{package}-1~1.4.370.0-1-any.pkg.tar.zst"
+            download("https://repo.msys2.org/mingw/clang64/" + name, root / name, digest, log)
+            archives.append("/" + name)
+            requested.remove(package)
+        shell("pacman -U --needed --noconfirm " + " ".join(archives))
+    packages = " ".join("mingw-w64-clang-x86_64-" + p for p in requested)
     shell("pacman -S --needed --noconfirm git " + packages)
+    pending.unlink(missing_ok=True)
 
 
 def install_linux(local, run, log):
