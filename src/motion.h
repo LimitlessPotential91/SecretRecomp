@@ -9,7 +9,10 @@ extern int pc_replaying,pc_sample;
 static inline const GxBackend *pc_sink(void) {
     return pc_recorder ? pc_recorder : gx_backend;
 }
-void pc_player_mesh(uint64_t material);
+void pc_draw_material(uint64_t material);
+static inline int pc_reticle_texture(uint64_t hash) {
+    return hash==0x7a9f160752d67967ull || hash==0x67aecfda3a9aa3a1ull;
+}
 void pc_start_frame(void);
 void pc_flush_frame(void);
 void pc_finish_frame(const GxRectangle *from);

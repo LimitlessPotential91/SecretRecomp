@@ -295,8 +295,30 @@ static void quit_label(const Vertex *v,int primitive) {
 }
 
 int pc_scene_draw(uint64_t hash,Vertex *v,int count,int primitive) {
-    if (!gx.xf[0x1026]) { pc_player_mesh(hash); perspective++; return 0; }
+    pc_draw_material(hash);
+    if (!gx.xf[0x1026]) { perspective++; return 0; }
     if (count!=4) return 0;
+    // The game has already projected the target into the 640x480 view.
+    // Keep that centre fixed even when the HUD switches to edge anchors.
+    // The optional glow and the rotating ring are both centred quads.
+    if (pc_reticle_texture(hash) && primitive==PRIM_STRIP) {
+        static unsigned frame;
+        static float centre;
+        unsigned now=gx_frame_number();
+        if (hash==0x7a9f160752d67967ull)
+            centre=(v[0].position[0]+v[3].position[0])*.5f;
+        else if (frame!=now)
+            centre=v[3].position[0]; // inner corner of the first quadrant
+        frame=now;
+        float scale=pc_wide()?.75f:1.f;
+        if (scale!=1 || pc_ui_ratio!=1 || pc_ui_offset!=0) {
+            for (int i=0;i<4;i++) {
+                float x=centre+scale*(v[i].position[0]-centre);
+                v[i].position[0]=320+(x-320-320*pc_ui_offset)/pc_ui_ratio;
+            }
+        }
+        return 0;
+    }
     if (hash==0xcf56545d8dd9fbe0ull) background=1;
     if (background) switch (hash) {
         case 0xa07fd2188d0353a3ull: case 0x783b0381ce364f81ull:

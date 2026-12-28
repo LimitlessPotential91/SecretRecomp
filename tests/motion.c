@@ -24,7 +24,8 @@ void pc_read_exposed(void) {}
 
 static const GxRectangle area={0,0,640,480};
 static float matrix[24],samples[4][4],joints[4][4];
-static int draws,intermediates;
+static int draws,intermediates,expected_draws=4;
+static float marks[4][11];
 static void reset(const GxClear *clear) {
     assert(clear->color_write && clear->depth_write);
     draws=0;
@@ -34,6 +35,12 @@ static void constants(int slot,const void *data,size_t n) {
     memcpy(matrix,data,n);
 }
 static void send(const void *data,int count) {
+    if (count==4) {
+        assert(draws>=1 && draws<expected_draws);
+        marks[pc_sample][draws-1]=((const Vertex *)data)->position[0];
+        draws++;
+        return;
+    }
     assert(draws<4 && count==3);
     const Vertex *v=data;
     for (int i=0;i<2;i++) {
@@ -45,18 +52,18 @@ static void send(const void *data,int count) {
     }
     draws++;
 }
-static void draw(int type,int count) { assert(type==PRIM_TRIANGLES && count==3); }
+static void draw(int type,int count) { assert((type==PRIM_TRIANGLES && count==3) || (type==PRIM_STRIP && (count==3 || count==4))); }
 const GxBackend gx_backend_vulkan={.clear=reset,.constants_send=constants,.vertices_send=send,.draw=draw};
 const GxBackend *gx_backend=&gx_backend_vulkan;
 void pc_vk_sample(const GxRectangle *from) {
-    assert(from==&area && draws==4 && pc_sample==++intermediates);
+    assert(from==&area && draws==expected_draws && pc_sample==++intermediates);
 }
 
 static void triangle(float offset,float x,int player,int hud) {
     float m[12]={1,0,0,offset,0,1,0,0,0,0,1,-30};
     memcpy(gx.xf,m,sizeof m);
     gx.xf[0x1026]=hud;
-    pc_player_mesh(player?0xe142ac0ace6df3b2ull:0);
+    pc_draw_material(player?0xe142ac0ace6df3b2ull:0);
     Vertex v[3]={0};
     v[0].position[0]=x;
     pc_sink()->constants_send(CONSTANTS_MATRICES,m,sizeof m);
@@ -97,7 +104,7 @@ static void actor(float angle,float x,int changed) {
         v[2].position[0]+=1;
     }
     gx_called_list.address=42;
-    pc_player_mesh(0);
+    pc_draw_material(0);
     gx.xf[0x1026]=0;
     pc_sink()->constants_send(CONSTANTS_MATRICES,m,sizeof m);
     pc_sink()->vertices_send(v,3);
@@ -124,6 +131,51 @@ static void actors(float angle,float x,float y,int changed,int expected) {
 static void check_actor(int sample,int index,float x) {
     assert(fabsf(samples[sample][index]-x)<.002f);
     assert(fabsf(joints[sample][index]-x)<.002f);
+}
+
+static void orbs(float camera,float a,float b,int expected) {
+    intermediates=0;
+    pc_set_samples(rate);
+    pc_start_frame();
+    GxClear clear={.area=area,.color_write=1,.depth_write=1};
+    pc_sink()->clear(&clear);
+    triangle(camera,0,0,0);
+    triangle(0,7,0,1);
+    gx.xf[0x1026]=0;
+    gx.bp[0x41]=0x543d;
+    pc_draw_material(0x5e9d24b942b9dba5ull);
+    float m[12]={1,0,0,camera,0,1,0,0,0,0,1,-60};
+    memcpy(gx.xf,m,sizeof m);
+    pc_sink()->constants_send(CONSTANTS_MATRICES,m,sizeof m);
+    for (int i=0;i<2;i++) {
+        Vertex v[3]={0};
+        v[0].position[0]=v[1].position[0]=i?b:a;
+        v[2].position[0]=v[0].position[0]+2;
+        pc_sink()->vertices_send(v,3);
+        pc_sink()->draw(PRIM_STRIP,3);
+    }
+    pc_finish_frame(&area);
+    assert(intermediates==expected && samples[0][2]==camera+a && samples[0][3]==camera+b);
+}
+
+static void lock_on(int x,int glow,int pieces) {
+    expected_draws=1+glow+pieces;
+    intermediates=0;
+    pc_start_frame();
+    GxClear clear={.area=area,.color_write=1,.depth_write=1};
+    pc_sink()->clear(&clear);
+    triangle(0,0,0,0);
+    gx.xf[0x1026]=1;
+    for (int i=1-glow;i<=pieces;i++) {
+        gx.bp[0x41]=i?0x54bd:0x543d;
+        pc_draw_material(i==0 || i==2?0x7a9f160752d67967ull:0x67aecfda3a9aa3a1ull);
+        Vertex v[4]={0};
+        v[0].position[0]=x+i;
+        pc_sink()->vertices_send(v,4);
+        pc_sink()->draw(PRIM_STRIP,4);
+    }
+    pc_finish_frame(&area);
+    assert(intermediates==3);
 }
 
 int main(void) {
@@ -189,5 +241,23 @@ int main(void) {
     actors(.23f,6,16,0,1);
     check_actor(1,0,5);
     check_actor(1,1,15);
-    puts("Verified distant pivots, instancing, rigid and skinned joints, HUD, cadence, cuts and menus");
+    orbs(1,0,10,1);
+    orbs(5,11,1,1); // reordered, shared camera and changing vertices
+    assert(samples[1][2]==13.5f && samples[1][3]==3.5f);
+    rate=120;
+    orbs(8,12,40,3); // second orb was collected and a new one appeared
+    for (int i=1;i<=3;i++) assert(samples[i][2]==16+i && samples[i][3]==48);
+    lock_on(50,0,10);
+    lock_on(58,1,10);
+    assert(marks[1][0]==58); // new glow, existing ring
+    for (int i=1;i<=10;i++) {
+        assert(marks[0][i]==58+i);
+        assert(marks[1][i]==52+i && marks[3][i]==56+i);
+    }
+    lock_on(250,0,10);
+    assert(marks[1][0]==251); // target switch
+    lock_on(254,0,0);
+    lock_on(258,0,10);
+    assert(marks[1][0]==259); // re-acquisition
+    puts("Verified distant pivots, instancing, rigid and skinned joints, sprites, HUD, cadence, cuts and menus");
 }
