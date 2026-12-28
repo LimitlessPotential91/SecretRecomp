@@ -22,6 +22,7 @@ __pycache__/
 *.o
 *.so
 *.exe
+!/SecretRecompLauncher.exe
 
 # Additional game image formats
 *.gcm
