@@ -80,6 +80,7 @@ static void frame(float x,int expected) {
 }
 // Camera rotation around an offset pivot. The first point is rigid,
 // the second is already in camera space. They meet at the same joint.
+static int animated_end;
 static void actor(float angle,float x,int changed) {
     float c=cosf(angle),s=sinf(angle);
     float m[24]={c,-s,0,x-12000*c,s,c,0,-12000*s,0,0,1,-30,
@@ -91,6 +92,10 @@ static void actor(float angle,float x,int changed) {
     v[1].position[2]=-30;
     v[1].uv[0][0]=changed;
     v[2].position[0]=12001;
+    if (animated_end) {
+        v[2]=v[1];
+        v[2].position[0]+=1;
+    }
     gx_called_list.address=42;
     pc_player_mesh(0);
     gx.xf[0x1026]=0;
@@ -163,5 +168,26 @@ int main(void) {
     actors(.31f,6,9,1,3);
     assert(joints[1][0]==6); // incompatible UV layout keeps the new strip
     actors(.31f,800,900,1,0);
+
+    // An animated last point must not invalidate the rigid row's key.
+    animated_end=1;
+    rate=60;
+    actors(.1f,0,10,0,0);
+    actors(.2f,2,12,0,1);
+    check_actor(1,0,1);
+    check_actor(1,1,11);
+
+    // A mid-frame GPU read drains the recorder. Neither half of a
+    // previously matched joint can be carried across the missing frame.
+    pc_start_frame();
+    actor(.21f,3,0);
+    draws=0;
+    pc_flush_frame();
+    assert(!pc_recorder && draws==1);
+    pc_finish_frame(&area);
+    actors(.22f,4,14,0,0);
+    actors(.23f,6,16,0,1);
+    check_actor(1,0,5);
+    check_actor(1,1,15);
     puts("Verified distant pivots, instancing, rigid and skinned joints, HUD, cadence, cuts and menus");
 }

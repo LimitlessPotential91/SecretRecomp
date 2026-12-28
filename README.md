@@ -108,7 +108,7 @@ Optional gyro mode requires an SDL controller and driver that expose motion sens
 - Render Scale offers Native, Quality, Balanced, Performance and Ultra Performance. The reduced-resolution presets disable separate AA and scale the result to the output using the presentation sampler. AMD FSR 3 is unimplemented.
 - At Native scale choose Off, FXAA or TAA. 4× SSAA is available through 960p. 4× MSAA requires OpenGL and hardware support.
 - VSync is between Render Scale and Frame Rate Limiter. It starts off and can be changed while playing. When enabled, the display refresh rate can limit presentation even if the limiter is set to Unlimited.
-- Frame Rate Limiter supports 30, 60, 120 and Unlimited. Gameplay still advances at 30 Hz. At 60 and 120 the renderer draws one or three intermediate 3D views per game tick. It uses matching mesh transforms and character vertices, with the original HUD and textures. Unlimited can present as often as the system allows, with up to 120 distinct views per second.
+- Frame Rate Limiter supports 30, 60, 120 and Unlimited. Gameplay still advances at 30 Hz. At 60 and 120 the renderer draws one or three intermediate 3D views per game tick. It tracks scenery, repeated objects and animated models in camera space, keeping the original HUD and textures. Unlimited can present as often as the system allows, with up to 120 distinct views per second.
 - Scene cuts, newly visible objects, some effects and menu animations can move at the original rate. If a scene needs an immediate graphics read, the game can skip interpolation for that frame. Extra views increase GPU work and memory use. Use the 30 fps option for the lowest cost. Only TAA mixes colour from another frame.
 - **FPS Overlay** shows display and game rates, process CPU and RAM, and device GPU usage where available. GPU usage displays N/A if the driver exposes no supported counter.
 - **Debug Menu → Performance Logging** writes CSV files in `~/.config/SecretRecomp` (on Windows, under the user profile if HOME is unset). Each file contains per-frame timing, draw and transfer counts, shader activity, scene estimates, recent file and sound requests, input events and resource usage. Switch logging off before collecting the file.
@@ -120,6 +120,15 @@ Optional gyro mode requires an SDL controller and driver that expose motion sens
 Open **PC Settings → Debug Menu**. All three overrides start off. All Missions Unlocked opens the world and mission lists without assigning medals and skips new mission notices. All Skills Unlocked makes skills available in Skill Ring customization, activates the soul gauge, Speed Break and Time Break, and skips skill acquisition notices. Breaks still consume souls. Other skill costs and equipment restrictions still apply. Sonic Level Override supports Off and levels 1 through 99. Hold Left or Right to scroll. Left from Off selects 99. The game's level progression adjusts skill points and other level rewards.
 
 **Enabling any progression override makes the rest of that session temporary.** The game copies your title data into a private test folder and discards the copy on normal exit. Turn off all three overrides, save PC Settings and relaunch to resume saving normal progress. Both logging options can be used together during normal progression.
+
+## Checking interpolation
+
+After building on Linux, run the following from the project folder with the SDL development headers installed. This test uses synthetic triangles. It checks that rigid and animated parts meet during camera turns, identical models keep separate positions, and cuts and menu transitions clear motion history.
+
+```sh
+cc -I.local/sdk/usr/include -I.local/work/recomp/runtime -Isrc -O2 tests/motion.c src/motion.c -lm -o .local/checkgeometry
+.local/checkgeometry
+```
 
 ## Source and licensing
 
