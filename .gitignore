@@ -1,0 +1,34 @@
+/.local/
+/build/
+__pycache__/
+*.rvz
+*.iso
+*.dol
+*.rso
+*.sel
+*.wrd
+*.wbfs
+*.wad
+*.bin
+*.one
+*.sfd
+*.adx
+*.txd
+*.log
+/SecretRecomp-source.zip
+# Additional build exclusions
+/build.tar.gz
+*.pyc
+*.o
+*.so
+*.exe
+
+# Additional game image formats
+*.gcm
+*.rom
+*.nkit.iso
+
+# Credentials and environment files
+.env
+.env.*
+!.env.example

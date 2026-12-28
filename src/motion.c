@@ -1,0 +1,535 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Keep one frame of decoded GX draws. For an intermediate exposure vary
+// the positions of corresponding 3D meshes. The renderer
+// rasterizes the original triangles, UVs, depth tests, effects and HUD.
+// No guest code, collision, input or sound is run a second time.
+#include "motion.h"
+#include "pc.h"
+#include <math.h>
+#include <stdatomic.h>
+#include <stdlib.h>
+#include <string.h>
+
+static _Atomic int wanted;
+void pc_set_samples(int fps) { wanted=fps==30?0:fps==60?1:3; }
+int pc_samples(void) { return wanted; }
+
+// A whole set is published together. At a slower refresh rate skip evenly
+// through it instead of starting again after showing only the first half.
+int pc_choose_sample(int count,int *shown,uint64_t *first,uint64_t now) {
+    if (!count || *shown>=count || !pc_samples() || !pc_in_game()) return 0;
+    if (!*shown) *first=now;
+    // Unlimited can present much faster than the available geometry.
+    // Keep each sample on screen for its part of a 30 Hz tick.
+    double elapsed=now>*first ? (now-*first)*3e-8 : 0;
+    if (elapsed>=1) { *shown=count; return 0; }
+    if (!pc_fps()) {
+        int slot=(int)(elapsed*(count+1));
+        if (slot>=count) { *shown=count; return 0; }
+        *shown=1;
+        return slot+1;
+    }
+    int due=(int)(elapsed*(count+1)+.5);
+    int slot=SDL_max(*shown,due);
+    *shown=slot+1;
+    return slot<count?slot+1:0;
+}
+
+enum { SHADER, CONSTANT, STATE, VIEWPORT, SCISSOR, BIND, DRAW, CLEAR, COPY, DEPTH };
+typedef struct {
+    int type, index;
+    union {
+        GxRenderState state;
+        GxViewport viewport;
+        GxRectangle area;
+        GxClear clear;
+        struct { GxTexture *texture; GxSampling sampling; } bind;
+        struct { GxTexture *texture; GxRectangle from; int w,h,smooth; GxChannels channels; } copy;
+        struct { int count,unchanged,player,skin; unsigned maps; uint64_t view_rows; } draw;
+        struct { int bytes,poses; } block;
+    };
+    unsigned char data[];
+} Command;
+
+typedef struct {
+    float m[12];
+} Matrix;
+typedef struct {
+    unsigned key;
+    int link,pair;
+} Match;
+typedef struct { float xyz[3]; } Position;
+typedef struct {
+    Matrix current;
+    Position anchor;
+    int row,next;
+} Pose;
+enum { BUCKETS=8192, POSES=8192, LIMIT=64*1024*1024 };
+enum { PLAYER_VERTICES=16384 };
+typedef struct {
+    int count;
+    unsigned layout;
+    Position view[PLAYER_VERTICES];
+} Player;
+// CPU-skinned parts of other actors arrive in view space. Keep only
+// their positions, independently of the command buffer's lifetime.
+enum { SKIN_VERTICES=65536, SKINS=4096 };
+typedef struct {
+    int start,count;
+} Skin;
+typedef struct {
+    int head[BUCKETS],count;
+    Pose pose[POSES];
+    Match rigid[POSES],animated[SKINS];
+    Player player;
+    int skin_head[BUCKETS],skins,points;
+    Skin skin[SKINS];
+    Position point[SKIN_VERTICES];
+} History;
+static History frames[2],*past=frames,*scene=frames+1;
+static unsigned char *commands;
+static size_t used,capacity,matrix_at;
+static uint64_t tracked,view_rows;
+static int matched_skins;
+static int recording,matched;
+static const Vertex *vertices;
+extern unsigned gx_used_maps;
+const GxBackend *pc_recorder;
+int pc_replaying,pc_sample;
+
+static size_t size_of(size_t bytes) { return (sizeof(Command)+bytes+7)&~(size_t)7; }
+static Command *append(int type,int index,size_t extra) {
+    size_t length=size_of(extra);
+    if (used+length>capacity) {
+        size_t n=capacity?capacity*2:1024*1024;
+        while (n<used+length) n*=2;
+        void *p=n<=LIMIT?realloc(commands,n):NULL;
+        if (!p) { pc_flush_frame(); return NULL; }
+        commands=p;
+        capacity=n;
+    }
+    Command *cmd=(Command *)(commands+used);
+    cmd->type=type;
+    cmd->index=index;
+    used+=length;
+    return cmd;
+}
+
+static unsigned mix(unsigned hash,const void *data) {
+    unsigned bits;
+    memcpy(&bits,data,sizeof bits);
+    return (hash^bits)*16777619u;
+}
+// The player has rigid parts AND vertices already skinned in view space.
+// Moving only the bones opens seams between them. Match the player as one
+// mesh and interpolate corresponding points in the same coordinate system.
+// An outfit change, a missing strip or a cut invalidates the entire pose.
+static int is_player,player_valid;
+static Vertex scratch[SKIN_VERTICES];
+static Position local_delta[PLAYER_VERTICES];
+
+void pc_player_mesh(uint64_t material) {
+    is_player=material==0xe142ac0ace6df3b2ull || material==0x39de246caa9afd4eull;
+}
+
+static int player_draw(const Vertex *v,int count) {
+    Player *now=&scene->player;
+    const Player *old=&past->player;
+    int start=now->count;
+    if (count>PLAYER_VERTICES-start) { player_valid=0; now->count=PLAYER_VERTICES; now->layout=0; return -1; }
+    now->count+=count;
+    now->layout=mix(mix(now->layout,&gx_called_list.address),&count);
+    for (int i=0;i<count;i++) {
+        int n=start+i;
+        int row=v[i].matrix[VERTEX_MATRIX_POSITION];
+        Matrix m;
+        memcpy(&m,gx.xf+4*row,sizeof m);
+        const float *p=v[i].position;
+        float *q=now->view[n].xyz;
+        for (int j=0;j<3;j++) {
+            const float *r=m.m+j*4;
+            q[j]=p[0]*r[0]+p[1]*r[1]+p[2]*r[2]+r[3];
+        }
+        if (!player_valid || n>=old->count) continue;
+        // Apply the inverse linear part of the current transform to the
+        // difference. Normals, UVs and the original shader stay intact.
+        const float *a=m.m,*b=m.m+4,*c=m.m+8;
+        float det=a[0]*(b[1]*c[2]-b[2]*c[1])+a[1]*(b[2]*c[0]-b[0]*c[2])+a[2]*(b[0]*c[1]-b[1]*c[0]);
+        const float *o=old->view[n].xyz;
+        float x=o[0]-q[0],y=o[1]-q[1],z=o[2]-q[2];
+        float limit=3.f+.25f*fabsf(q[2]);
+        if (!(fabsf(det)>1e-8f && x*x+y*y+z*z<limit*limit)) { player_valid=0; continue; }
+        for (int j=0;j<3;j++) {
+            int u=(j+1)%3,w=(j+2)%3;
+            local_delta[n].xyz[j]=(x*(b[u]*c[w]-b[w]*c[u])+y*(c[u]*a[w]-c[w]*a[u])+z*(a[u]*b[w]-a[w]*b[u]))/det;
+        }
+    }
+    return start;
+}
+
+// A local origin can be thousands of units from the visible mesh. Test
+// motion at a vertex on this part, not at the origin of its coordinate
+// system. A rotation about a distant pivot can move the origin very far.
+static Position transform(const Matrix *m,const float *v) {
+    Position result;
+    for (int j=0;j<3;j++) {
+        const float *r=m->m+4*j;
+        result.xyz[j]=v[0]*r[0]+v[1]*r[1]+v[2]*r[2]+r[3];
+    }
+    return result;
+}
+static float displacement(const float *a,const float *b) {
+    float x=a[0]-b[0],y=a[1]-b[1],z=a[2]-b[2];
+    float limit=8.f+.25f*SDL_max(fabsf(a[2]),fabsf(b[2]));
+    float d=x*x+y*y+z*z;
+    return d<limit*limit ? d : INFINITY;
+}
+static int compatible(const Matrix *a,const Matrix *b) {
+    for (int i=0;i<12;i+=4) {
+        float aa=0,bb=0,ab=0;
+        for (int j=i;j<i+3;j++) {
+            aa+=a->m[j]*a->m[j];
+            bb+=b->m[j]*b->m[j];
+            ab+=a->m[j]*b->m[j];
+        }
+        if (!(aa>1e-10f && aa<bb*2 && bb<aa*2 && ab>0 && ab*ab>aa*bb*.5f)) return 0;
+    }
+    return 1;
+}
+// Each previous instance supplies at most one new instance. A greedy
+// nearest match alone can exchange two neighbours moving in the same
+// direction. Reconsider earlier assignments if swapping the pair reduces
+// their combined displacement. No sorting or per-draw allocation.
+static int assign(Match *now,Match *old,int id,int *head,int candidates,
+                  unsigned key,float (*cost)(int,int)) {
+    now[id]=(Match){key,*head,0};
+    *head=id;
+    int hit=0,claimed=0;
+    float best=INFINITY;
+    for (int n=candidates;n;n=old[n].link) {
+        if (old[n].key!=key) continue;
+        if (old[n].pair) { claimed=1; continue; }
+        float d=cost(id,n);
+        if (d<=best && isfinite(d)) { best=d; hit=n; }
+    }
+    if (!hit) return 0;
+    if (claimed) {
+        for (int n=candidates;n;n=old[n].link) {
+            int other=old[n].pair;
+            if (!other || old[n].key!=key) continue;
+            float d=cost(id,n);
+            if (d+cost(other,hit)<best+cost(other,n)) {
+                now[other].pair=hit;
+                old[hit].pair=other;
+                old[n].pair=0;
+                best=d;
+                hit=n;
+            }
+        }
+    }
+    now[id].pair=hit;
+    old[hit].pair=id;
+    return 1;
+}
+static float pose_cost(int id,int other) {
+    const Pose *a=&scene->pose[id],*b=&past->pose[other];
+    if (!compatible(&a->current,&b->current)) return INFINITY;
+    return displacement(a->anchor.xyz,b->anchor.xyz);
+}
+static void identify(const Vertex *v,int count,int first,int row) {
+    if (scene->count+1>=POSES || matrix_at==SIZE_MAX) return;
+    Command *block=(Command *)(commands+matrix_at);
+    if ((row+3)*16>block->block.bytes) return;
+    Matrix current;
+    memcpy(&current,block->data+row*16,sizeof current);
+    static const Matrix identity={{1,0,0,0,0,1,0,0,0,0,1,0}};
+    if (gx_called_list.address && !memcmp(&current,&identity,sizeof current)) {
+        view_rows|=1ull<<row;
+        return;
+    }
+    unsigned key=mix(2166136261u^(unsigned)count,&gx_called_list.address);
+    // A neighbouring strip can use an animated view-space point as
+    // the last vertex. Only use points belonging to this transform.
+    int last=count-1;
+    while (last>first && v[last].matrix[VERTEX_MATRIX_POSITION]!=row) last--;
+    for (int j=0;j<3;j++) {
+        key=mix(key,&v[first].position[j]);
+        key=mix(key,&v[last].position[j]);
+    }
+    key=mix(key,&gx.bp[0x94]);
+    key^=key>>16;
+    int bucket=key&(BUCKETS-1);
+    int id=++scene->count;
+    Pose *p=&scene->pose[id];
+    p->current=current;
+    p->row=row;
+    p->anchor=transform(&current,v[first].position);
+    if (assign(scene->rigid,past->rigid,id,&scene->head[bucket],past->head[bucket],key,pose_cost)) {
+        p->next=block->block.poses;
+        block->block.poses=id;
+        matched++;
+    }
+}
+
+// Match an animated strip by its display list, topology and texture
+// coordinates. Its positions change every tick, even at a fixed camera.
+// The same list can be drawn by several enemies, so consume each match
+// once and reject the whole strip if any point is discontinuous.
+static int view_vertex(const Vertex *v,uint64_t rows) {
+    unsigned row=v->matrix[VERTEX_MATRIX_POSITION];
+    return row<64 && (rows&(1ull<<row));
+}
+static float skin_cost(int id,int other) {
+    const Skin *a=&scene->skin[id],*b=&past->skin[other];
+    if (a->count!=b->count) return INFINITY;
+    float d=0;
+    for (int i=0;i<a->count;i++)
+        d+=displacement(scene->point[a->start+i].xyz,past->point[b->start+i].xyz);
+    return d;
+}
+static int skin_draw(const Vertex *v,int count,int primitive) {
+    if (!gx_called_list.address || scene->skins+1>=SKINS || count>SKIN_VERTICES-scene->points)
+        return -1;
+    unsigned key=mix(mix(gx_called_list.address,&primitive),&gx.bp[0x94]);
+    for (int i=0;i<count;i++) {
+        key=mix(mix(key,&v[i].uv[0][0]),&v[i].uv[0][1]);
+        key=(key^view_vertex(v+i,view_rows))*16777619u;
+    }
+    int bucket=(key^(key>>16))&(BUCKETS-1);
+    int id=++scene->skins,start=scene->points;
+    for (int i=0;i<count;i++) {
+        if (view_vertex(v+i,view_rows))
+            memcpy(scene->point[scene->points++].xyz,v[i].position,sizeof(Position));
+    }
+    scene->skin[id]=(Skin){start,scene->points-start};
+    if (!assign(scene->animated,past->animated,id,&scene->skin_head[bucket],past->skin_head[bucket],
+                key,skin_cost)) return -1;
+    matched_skins++;
+    return id;
+}
+
+// Blend the complete affine map. Applying this matrix gives the same
+// view-space point as blending the two transformed endpoints. Normalising
+// rows independently changes the rotation without the matching translation,
+// pulling distant geometry apart, especially on tight camera turns.
+static void between(float *out,const Matrix *a,const Matrix *b,float t) {
+    for (int i=0;i<12;i++) out[i]=a->m[i]+t*(b->m[i]-a->m[i]);
+}
+
+static void shader(GxShader s) { if (!append(SHADER,s,0)) gx_backend->shader_use(s); }
+static void constant(int block,const void *data,size_t bytes) {
+    size_t start=used;
+    Command *c=append(CONSTANT,block,bytes);
+    if (!c) { gx_backend->constants_send(block,data,bytes); return; }
+    c->block.bytes=(int)bytes;
+    c->block.poses=0;
+    memcpy(c->data,data,bytes);
+    if (block==CONSTANTS_MATRICES) { matrix_at=start; tracked=view_rows=0; }
+}
+static void state(const GxRenderState *s) {
+    Command *c=append(STATE,0,0);
+    if (c) c->state=*s; else gx_backend->render_state(s);
+}
+static void viewport(const GxViewport *v) {
+    Command *c=append(VIEWPORT,0,0);
+    if (c) c->viewport=*v; else gx_backend->viewport(v);
+}
+static void scissor(const GxRectangle *s) {
+    Command *c=append(SCISSOR,0,0);
+    if (c) c->area=*s; else gx_backend->scissor(s);
+}
+static void bind(int map,GxTexture *texture,const GxSampling *sampling) {
+    Command *c=append(BIND,map,0);
+    if (!c) { gx_backend->texture_bind(map,texture,sampling); return; }
+    c->bind.texture=texture;
+    c->bind.sampling=*sampling;
+}
+static void send(const void *v,int count) { (void)count; vertices=v; }
+static void draw(int primitive,int count) {
+    size_t bytes=(size_t)count*sizeof(Vertex);
+    Command *c=append(DRAW,primitive,bytes);
+    if (!c) {
+        gx_backend->vertices_send(vertices,count);
+        gx_backend->draw(primitive,count);
+        return;
+    }
+    c->draw.count=count;
+    c->draw.maps=gx_used_maps;
+    c->draw.unchanged=gx_draw_unchanged;
+    memcpy(c->data,vertices,bytes);
+    c->draw.player=c->draw.skin=-1;
+    if (gx.xf[0x1026]) return;
+    if (is_player) {
+        c->draw.player=player_draw(vertices,count);
+        return;
+    }
+    int in_view=0;
+    for (int i=0;i<count;i++) {
+        int row=vertices[i].matrix[VERTEX_MATRIX_POSITION];
+        if (row>63) continue;
+        uint64_t bit=1ull<<row;
+        if (!(tracked&bit)) {
+            tracked|=bit;
+            identify(vertices,count,i,row);
+        }
+        if (view_rows&bit) in_view=1;
+    }
+    if (in_view) {
+        c->draw.view_rows=view_rows;
+        c->draw.skin=skin_draw(vertices,count,primitive);
+    }
+}
+static void clear(const GxClear *v) {
+    Command *c=append(CLEAR,0,0);
+    if (c) c->clear=*v; else gx_backend->clear(v);
+}
+static void copy(GxTexture *to,const GxRectangle *from,int w,int h,GxChannels channels,int smooth) {
+    Command *c=append(COPY,0,0);
+    if (!c) { gx_backend->copy_color(to,from,w,h,channels,smooth); return; }
+    c->copy=(__typeof__(c->copy)){to,*from,w,h,smooth,channels};
+}
+static void depth(GxTexture *to,const GxRectangle *from,int w,int h) {
+    Command *c=append(DEPTH,0,0);
+    if (!c) { gx_backend->copy_depth(to,from,w,h); return; }
+    c->copy=(__typeof__(c->copy)){to,*from,w,h,0,{0}};
+}
+static const GxBackend recorder={
+    .shader_use=shader,.constants_send=constant,.render_state=state,.viewport=viewport,.scissor=scissor,
+    .texture_bind=bind,.vertices_send=send,.draw=draw,.clear=clear,.copy_color=copy,.copy_depth=depth
+};
+
+static void render(float phase) {
+    Vertex *original=gx_reserved;
+    unsigned maps=gx_used_maps;
+    int unchanged=gx_draw_unchanged;
+    pc_replaying=1;
+    for (size_t at=0;at<used;) {
+        Command *c=(Command *)(commands+at);
+        size_t bytes=0;
+        switch (c->type) {
+        case SHADER: gx_backend->shader_use(c->index); break;
+        case CONSTANT:
+            bytes=c->block.bytes;
+            if (phase && c->block.poses) {
+                float data[GX_CONSTANT_BYTES/sizeof(float)];
+                memcpy(data,c->data,bytes);
+                for (int n=c->block.poses;n;n=scene->pose[n].next) {
+                    Pose *p=&scene->pose[n];
+                    const Matrix *prev=&past->pose[scene->rigid[n].pair].current;
+                    between(data+p->row*4,prev,&p->current,phase);
+                }
+                gx_backend->constants_send(c->index,data,bytes);
+            } else gx_backend->constants_send(c->index,c->data,bytes);
+            break;
+        case STATE: gx_backend->render_state(&c->state); break;
+        case VIEWPORT: gx_backend->viewport(&c->viewport); break;
+        case SCISSOR: gx_backend->scissor(&c->area); break;
+        case BIND: gx_backend->texture_bind(c->index,c->bind.texture,&c->bind.sampling); break;
+        case DRAW:
+            bytes=(size_t)c->draw.count*sizeof(Vertex);
+            gx_reserved=(Vertex *)c->data;
+            if (phase && player_valid && c->draw.player>=0) {
+                Vertex *v=scratch;
+                memcpy(v,c->data,bytes);
+                for (int i=0;i<c->draw.count;i++) {
+                    const Position *d=&local_delta[c->draw.player+i];
+                    for (int j=0;j<3;j++) v[i].position[j]+=(1-phase)*d->xyz[j];
+                }
+                gx_reserved=v;
+            } else if (phase && c->draw.skin>=0) {
+                int start=past->skin[scene->animated[c->draw.skin].pair].start;
+                memcpy(scratch,c->data,bytes);
+                for (int i=0;i<c->draw.count;i++) {
+                    if (!view_vertex(scratch+i,c->draw.view_rows)) continue;
+                    const Position *old=&past->point[start++];
+                    for (int j=0;j<3;j++) {
+                        float *x=&scratch[i].position[j];
+                        *x=old->xyz[j]+phase*(*x-old->xyz[j]);
+                    }
+                }
+                gx_reserved=scratch;
+            }
+            gx_used_maps=c->draw.maps;
+            gx_draw_unchanged=c->draw.unchanged;
+            gx_backend->vertices_send(gx_reserved,c->draw.count);
+            gx_backend->draw(c->index,c->draw.count);
+            break;
+        case CLEAR: gx_backend->clear(&c->clear); break;
+        case COPY: gx_backend->copy_color(c->copy.texture,&c->copy.from,c->copy.w,c->copy.h,c->copy.channels,c->copy.smooth); break;
+        case DEPTH: gx_backend->copy_depth(c->copy.texture,&c->copy.from,c->copy.w,c->copy.h); break;
+        }
+        at+=size_of(bytes);
+    }
+    pc_replaying=0;
+    gx_reserved=original;
+    gx_used_maps=maps;
+    gx_draw_unchanged=unchanged;
+}
+
+// A memory read, CPU poke, bounding box or injected menu draw needs the
+// exact state right now. Drain once and stay immediate until next frame.
+void pc_flush_frame(void) {
+    if (!pc_recorder) return;
+    pc_recorder=NULL;
+    render(0);
+    used=0;
+    past->player.count=0;
+    past->count=0;
+    memset(past->head,0,sizeof past->head);
+    memset(past->skin_head,0,sizeof past->skin_head);
+}
+void pc_start_frame(void) {
+    static const GxBackend *backend;
+    recording=pc_samples();
+    if (!recording || !pc_gameplay() || backend!=gx_backend) {
+        backend=gx_backend;
+        past->player.count=0;
+        memset(past->head,0,sizeof past->head);
+        memset(past->skin_head,0,sizeof past->skin_head);
+        return;
+    }
+    pc_shader_reset();
+    for (int i=0;i<XF_PARTS;i++) ++gx_xf_written[i];
+    scene->player.count=0;
+    scene->player.layout=2166136261u;
+    player_valid=past->player.count>0 && past->player.count<PLAYER_VERTICES;
+    matrix_at=SIZE_MAX;
+    scene->count=scene->skins=scene->points=matched=matched_skins=0;
+    memset(scene->skin_head,0,sizeof scene->skin_head);
+    memset(scene->head,0,sizeof scene->head);
+    pc_recorder=&recorder;
+}
+void pc_finish_frame(const GxRectangle *from) {
+    if (!pc_recorder) return;
+    pc_recorder=NULL;
+    Command *start=(Command *)commands;
+    player_valid=player_valid && scene->player.count==past->player.count && scene->player.layout==past->player.layout;
+    int requested=pc_samples();
+    int n=SDL_min(recording,requested);
+    int shared=pc_shared && gx_backend==&gx_backend_vulkan;
+    if (shared) {
+        int ready=pc_gpu_samples();
+        n=SDL_min(n,ready);
+    }
+    if (used && start->type==CLEAR && start->clear.color_write && start->clear.depth_write &&
+        start->clear.area.x==0 && start->clear.area.y==0 && start->clear.area.width>=from->width &&
+        start->clear.area.height>=from->height && pc_gameplay() &&
+        (((matched || matched_skins) && (matched+matched_skins)*3>=scene->count+scene->skins) || (player_valid && scene->count<16))) {
+        for (int i=1;i<=n;i++) {
+            pc_sample=i;
+            render((float)i/(n+1));
+            if (shared) pc_vk_sample(from);
+            else gx_backend->present(from);
+        }
+        pc_sample=0;
+    }
+    render(0);
+    used=0;
+    extern void pc_read_exposed(void);
+    pc_read_exposed();
+    for (int i=1;i<=scene->count;i++) scene->rigid[i].pair=0;
+    for (int i=1;i<=scene->skins;i++) scene->animated[i].pair=0;
+    History *temp=past;
+    past=scene;
+    scene=temp;
+}

@@ -1,0 +1,499 @@
+"""Apply the RSRE8P integration to a private copy of a pinned Wii Recomp."""
+from pathlib import Path
+import json
+import re
+import shutil
+import sys
+
+
+def put(path, content):
+    data = content.encode()
+    if not path.exists() or path.read_bytes() != data:
+        path.write_bytes(data)
+
+
+def change(text, before, after):
+    if text.count(before) != 1:
+        raise RuntimeError(f"Upstream integration point changed: {before!r}")
+    return text.replace(before, after)
+
+
+def patch_title(folder):
+    # The strap page occupies states 0..2. Keep the original resource setup
+    # and continue at the game's next state (the publisher movie).
+    # The first player's jump-dash detector reads the forward gesture edge
+    # from report byte 51. Preserve the original cooldown and targeting tests.
+    patches = {
+        "part0002.c": ("cpu.r[0] = rd8((cpu.r[4] + 51));", "",
+                       " extern int pc_dash(unsigned); if (pc_dash(rd32(cpu.r[31]+364))) cpu.r[0] |= 4u;"),
+        "part0016.c": ("void f_800bb7f0(void) { POLL();", "",
+                       " extern void pc_sound_event(unsigned,unsigned); pc_sound_event(cpu.r[3],cpu.lr);"),
+        # TObjFlyingBottle tests Jump first and lift separately at report
+        # byte 51. Leave jumping out, velocity, gravity and bounds to the game.
+        "part0018.c": ("L_800cd74c:;\ncpu.r[0] = rd8s((cpu.r[1] + 99));", "",
+                       " extern unsigned pc_jar_input(unsigned,unsigned);"
+                       " cpu.r[0]=pc_jar_input(rd32(cpu.r[31]+220),cpu.r[0]);"),
+        "part0042.c": ("L_8016f298:;\ncpu.r[0] = (uint32_t)(", "0);", "3);"),
+        "part0044.c": ("void f_8017f5dc(void) { POLL();", "",
+                        " extern void pc_options_row(int); pc_options_row(rd32(cpu.r[30]+80));"),
+    }
+    legacy = " extern void pc_options_tick(void); pc_options_tick();"
+    for name, (anchor, before, after) in patches.items():
+        part = folder / name
+        if not part.is_file():
+            raise RuntimeError(f"Missing translated title unit {name}")
+        body = part.read_text(encoding="utf8").replace(legacy, "")
+        body = body.replace(anchor + after, anchor + before)
+        put(part, change(body, anchor + before, anchor + after))
+
+    # Change the title's access checks, not the serialized mission records.
+    # Skill ranks run from -1 through 2. Leave the profile writers and
+    # earned-skill calculation alone. Level zero means use the live value.
+    query = " extern unsigned pc_overrides(void);"
+    level = query + " unsigned level=pc_overrides()>>8;"
+    sync = " extern void pc_sync_level(unsigned,GuestFunction,int);"
+    audio = " extern void pc_menu_audio(GuestFunction,int); pc_menu_audio(f_800bb7f0,"
+    # This branch replaces the gesture predicate for the local player only.
+    # Keep the original condition for the remaining players.
+    part = folder / "part0018.c"
+    branch = "if (cr_bit(2)) { goto L_800ceeac; }"
+    release = ("extern int pc_catapult(unsigned); if (rd32(cpu.r[30]+468) ? cr_bit(2) :"
+               " !pc_catapult(rd32(cpu.r[30]+332))) { goto L_800ceeac; }")
+    body = part.read_text(encoding="utf8").replace(release, branch)
+    put(part, change(body, branch, release))
+
+    hooks = [
+        # The launch ring checks a different gesture edge from an air dash.
+        # Only consume a buffered press in the ring's ready state. Never
+        # inject it into shared reports used by other objects or players.
+        ("part0002.c", "wr32((cpu.r[31] + 668), double_to_single(cpu.f[1]));\n"
+                       "cpu.r[3] = rd32((cpu.r[13] + -20652));\ncpu.r[0] = rd32((cpu.r[31] + 364));\n"
+                       "cpu.r[0] = cpu.r[0] * (uint32_t)(80);\ncpu.r[3] = cpu.r[3] + cpu.r[0];\n"
+                       "cpu.r[0] = rd8((cpu.r[3] + 51));",
+         " extern int pc_dash(unsigned); if (pc_dash(rd32(cpu.r[31]+364))) cpu.r[0] |= 4u;"),
+        # Levitated Ruin's expanding rings latch the player separately.
+        # Add Dash to the local shake test only after the ring is ready.
+        # Its animation still determines the launch velocity.
+        ("part0042.c", "wr32s((cpu.r[1] + 200), cpu.r[0]);\n"
+                       "cpu.r[0] = rd8((cpu.r[3] + 60));\n"
+                       "wr8s((cpu.r[1] + 204), cpu.r[0]);",
+         " extern int pc_launch_ring(void); if (!cpu.r[31] && !rd8(cpu.r[30]+108)"
+         " && pc_launch_ring()) cpu.r[0]=1;"),
+        # Only replace the pitch in the local Night Palace carpet report.
+        # The path, limits, horizontal turn and banking stay in the title.
+        ("part0050.c", "cpu.r[0] = rd32((cpu.r[3] + 24));\nwr32s((cpu.r[1] + 144), cpu.r[0]);",
+         " extern float pc_carpet_axis(void); if (!rd32(cpu.r[31]+424))"
+         " wr32s(cpu.r[1]+144,double_to_single(pc_carpet_axis()));"),
+        # Service UI cues from the active title thread, including when the
+        # native cursor hasn't moved. Pause has a separate audio group.
+        ("part0043.c", "void f_801777b0(void) { POLL();", audio + "0);"),
+        ("part0023.c", "void f_800f0f10(void) { POLL();", audio + "1);"),
+        ("part0044.c", "cpu.lr = 0x8017f5e0u; f_801795bc();", audio + "0);"),
+        # Run the normal pause transition (including its sound and flame
+        # animation) when a PC row move leaves the native row unchanged.
+        ("part0023.c", "L_800f144c:;\ncpu.r[3] = (uint32_t)(int8_t)cpu.r[31];\n"
+                       "cpu.r[0] = rd8((cpu.r[30] + 32));\ncpu.r[0] = (uint32_t)(int8_t)cpu.r[0];\n"
+                       "cpu.cr[0] = cr_compare((int32_t)cpu.r[3], (int32_t)cpu.r[0]);",
+         " extern int pc_pause_move(void); if (pc_pause_move()) cpu.cr[0]=0;"),
+        # Mounted catapult. Give the original angle integrator its pull
+        # target, then test the launch button at the normal release branch.
+        ("part0018.c", "cpu.lr = 0x800cee48u;",
+         " if (!rd32(cpu.r[30]+468)) cpu.r[4]=0;"),
+        ("part0004.c", "void f_80072a74(void) { POLL();\ncpu.r[3] = rd32((cpu.r[13] + -19232));",
+         sync + " pc_sync_level(cpu.r[3],f_80134db0,0);"),
+        ("part0035.c", "wr32((cpu.r[3] + 68), cpu.r[9]);",
+         sync + " if (!cpu.r[4]) pc_sync_level(cpu.r[3],f_80134db0,1);"),
+        ("part0004.c", "void f_80072c44(void) { POLL();",
+         query + " if (cpu.lr!=0x8019daccu && cpu.lr!=0x8019e5b8u && (pc_overrides()&2)) { cpu.r[3]=2; return; }"),
+        ("part0004.c", "void f_800730b8(void) { POLL();",
+         query + " if (cpu.lr!=0x80073068u && (pc_overrides()&2)) { cpu.r[3]=1; return; }"),
+        # Skills 001 through 008 have a separate postgame gate. This
+        # predicate is shared by the list, equip checks and ring loading.
+        ("part0004.c", "void f_80073480(void) { POLL();",
+         query + " if (pc_overrides()&2) { cpu.r[3]=0; return; }"),
+        # The gauge is an equipped skill. Its two break actions share
+        # this predicate, but retain their normal soul cost and cooldowns.
+        ("part0004.c", "void f_800729d8(void) { POLL();",
+         query + " if (!cpu.r[3] && cpu.r[4]==4 && (pc_overrides()&2)) { cpu.r[3]=1; return; }"),
+        ("part0004.c", "void f_80073258(void) { POLL();",
+         query + " if (cpu.lr==0x8020b428u && (pc_overrides()&2)) { cpu.r[3]=0xffffffffu; return; }"),
+        ("part0035.c", "void f_80134334(void) { POLL();",
+         level + " if (level && !cpu.r[4] && cpu.lr!=0x8019e784u) { cpu.r[3]=level; return; }"),
+        ("part0044.c", "L_8017a364:;\ncpu.r[4] = cpu.r[3] + cpu.r[9];\ncpu.r[0] = rd8((cpu.r[4] + 4));",
+         query + " if (!cpu.r[0] && (pc_overrides()&1)) cpu.r[0]=2;"),
+        ("part0044.c", "L_8017a45c:;\ncpu.r[6] = rd8((cpu.r[5] + 0));",
+         query + " if (!cpu.r[6] && (pc_overrides()&1)) cpu.r[6]=2;"),
+        # Mission_get is the fourth notification in the reward sequence.
+        # Report an exhausted list only to that popup's iterator.
+        ("part0052.c", "void f_801bb544(void) { POLL();",
+         query + " if (cpu.lr==0x801b92f0u && (pc_overrides()&1)) { cpu.r[3]=0xffffffffu; return; }"),
+        ("part0056.c", "cpu.r[0] = rd32((cpu.r[3] + 2576));",
+         level + " if (level) cpu.r[0]=level;"),
+    ]
+    for name, anchor, suffix in hooks:
+        code = anchor + suffix
+        part = folder / name
+        body = part.read_text(encoding="utf8").replace(code, anchor)
+        put(part, change(body, anchor, code))
+
+
+def windows_gl(text):
+    # opengl32.dll only exports GL 1.1. Resolve modern entry points in the
+    # render thread, once its context is current. SDL provides the GL types.
+    names = sorted(set(re.findall(r"\b(gl[A-Z]\w*)\(", text)))
+    declarations = ["#define GLFW_INCLUDE_NONE", "#include <SDL3/SDL_opengl.h>"]
+    loads = []
+    for name in names:
+        declarations.extend([f"static __typeof__(&{name}) pc_{name};", f"#define {name} pc_{name}"])
+        loads.append(f'  if (!(pc_{name} = (__typeof__(pc_{name}))glfwGetProcAddress("{name}"))) abort();')
+    text = change(text, "#define GLFW_INCLUDE_GLCOREARB", "\n".join(declarations))
+    anchor = "glfwMakeContextCurrent(window_handle());"
+    return change(text, anchor, anchor + "\n" + "\n".join(loads))
+
+
+def swap_state(symbols):
+    # Store handles belonging to the inactive API without reallocating on each change.
+    return "".join(f"""
+    static __typeof__({name}) other_{name};
+    __typeof__({name}) tmp_{name};
+    memcpy(&tmp_{name}, &{name}, sizeof {name});
+    memcpy(&{name}, &other_{name}, sizeof {name});
+    memcpy(&other_{name}, &tmp_{name}, sizeof {name});
+""" for name in symbols.split())
+
+
+def renderer(name, text, source):
+    # Only drawing operations are eligible for replay. The GX thread
+    # still services CPU requests, resource creation and uploads directly.
+    if name in ("gx_draw.c", "gx_shader.c", "gx_copy.c", "gx_efb.c"):
+        text = '#include "motion.h"\n' + text
+        for method in ("shader_use", "constants_send", "texture_bind", "render_state",
+                       "viewport", "scissor", "vertices_send", "draw", "clear", "copy_color", "copy_depth"):
+            text = text.replace("gx_backend->" + method + "(", "pc_sink()->" + method + "(")
+    if name == "gx_efb.c":
+        for hook in ("peek_work(void *argument)", "poke_work(void *argument)", "box_send(int first)", "box_work(void *argument)"):
+            anchor = "static void " + hook + " {"
+            text = change(text, anchor, anchor + "\n  pc_flush_frame();")
+    if name == "gx_copy.c":
+        # A write beside a held copy may request an asynchronous read.
+        # Queue it against the completed native pass. A direct CPU read
+        # still drains the pending commands immediately via read_copy.
+        text = change(text, "  else copy->ticket = read_copy(copy);",
+                      "  else if (pc_recorder && pictures_shown) copy->read_later=pictures_shown;\n"
+                      "  else copy->ticket = read_copy(copy);")
+        text += """
+void pc_read_exposed(void) {
+  EACH_HELD(copy) {
+    if (copy->read_later && copy->read_later == pictures_shown && !copy->ticket) {
+      copy->read_later = 0;
+      copy->ticket = read_copy(copy);
+    }
+  }
+}
+"""
+        anchor = "static unsigned read_copy(Copy *copy) {"
+        text = change(text, anchor, anchor + "\n  pc_flush_frame();")
+    if name == "gx_draw.c":
+        anchor = "  gx_backend->present(&from);"
+        text = change(text, anchor, """
+  extern void pc_stage(int,const char *);
+  pc_stage(1,"geometry replay");
+  pc_finish_frame(&from);
+  pc_stage(1,"frame handoff");
+""" + anchor + '\n  pc_stage(1,"game or draw commands");')
+        text = change(text, "  log_frame_rate();", "  log_frame_rate();\n  pc_start_frame();")
+    if name == "gx_vulkan.c":
+        # During playback the live XF and TEV registers belong to the
+        # end of the frame. Skip shortcuts that would consult them.
+        text = "extern int pc_replaying;\n" + text
+        for hook in ("draw_covers_pass(int primitive, int count, const VkRect2D *area)",
+                     "redraws_newest_copy(int count)", "cover_band(int count, float box[4])"):
+            anchor = "static int " + hook + " {"
+            text = change(text, anchor, anchor + "\n  if (pc_replaying) return 0;")
+        text = change(text, "gx_bounds_known = viewport_wanted", "gx_bounds_known = !pc_replaying && viewport_wanted")
+        text = change(text, "usable = !off && !empty_layer.off", "usable = !pc_replaying && !off && !empty_layer.off")
+    if name == "gx_tev.c":
+        # Keep the indirect LOD selector in the shader key. Water samples a
+        # reflection and a second mipmapped texture through rippled UVs.
+        text = change(text, "  s->indirect = s->indirect_used = 1;", """
+  s->indirect = 1;
+  s->indirect_used = 1 + ((command >> 19) & 1);""")
+        text = change(text,
+            '    gx_text_add(text, "    vec4 T = textureLod(map%d, stepped / map_size[%d].xy, 0.0).", s->map, s->map);',
+            '''    gx_text_add(text, "    vec2 coord = stepped / map_size[%d].xy;\\n", s->map);
+    if (s->indirect_used == 2) {
+      gx_text_add(text, "    vec2 lodCoord = scaled / map_size[%d].xy;\\n", s->map);
+      if (key->biased_maps & (1u << s->map))
+        gx_text_add(text, "    lodCoord *= exp2(map_bias[%d].%c);\\n", s->map / BIASES_PER_VALUE, "xyzw"[s->map % BIASES_PER_VALUE]);
+      gx_text_add(text, "    vec4 T = textureGrad(map%d, coord, dFdx(lodCoord), dFdy(lodCoord)).", s->map);
+    } else {
+      gx_text_add(text, "    vec4 T = texture(map%d, coord", s->map);
+      if (key->biased_maps & (1u << s->map))
+        gx_text_add(text, ", map_bias[%d].%c", s->map / BIASES_PER_VALUE, "xyzw"[s->map % BIASES_PER_VALUE]);
+      gx_text_add(text, ").");
+    }''')
+    if name == "gx_shader.c":
+        text = change(text, "  static int anything_used;", "")
+        text = change(text, "void gx_shader_use(", "static int anything_used;\nvoid gx_shader_use(")
+        text += "void pc_shader_reset(void) { anything_used=0; }\nvoid pc_swap_shaders(void) {" + swap_state(
+            "fragment_shaders vertex_shaders programs built built_count built_capacity") + """
+    fragment_shaders.key_bytes=sizeof(FragmentKey);
+    vertex_shaders.key_bytes=sizeof(VertexKey);
+    programs.key_bytes=sizeof(ProgramKey);
+    anything_used=0;
+}
+"""
+    if name == "gx_copy.c":
+        text += """
+void pc_swap_copies(void) {
+    EACH_HELD(item) { write_back(item,"switching renderer"); }
+""" + swap_state("copies older copy_count spare freed spare_count freed_count") + """
+    for (int i=0;i<copy_count;i++) copies[i].live=0;
+    index_places();
+}
+"""
+    if name == "gx_draw.c":
+        text = change(text, "static CacheEntry cache[CACHE_SLOTS];", """
+static CacheEntry pc_caches[2][CACHE_SLOTS], *cache;
+static int initialized[2];""")
+        text = change(text, "  started = 1;", """
+  int gl=gx_backend==&gx_backend_opengl;
+  initialized[gl]=1;
+  cache=pc_caches[gl];
+  if (started) return;
+  started = 1;""")
+        text = change(text, "void gx_present(void)", '#include "gx_switch.h"\nvoid gx_present(void)')
+        text = change(text, "  gx_copy_frame_shown();", "  gx_copy_frame_shown();\n  pc_reconfigure();")
+    if name == "gx_vulkan_device.c":
+        text = change(text, "    if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && presents)",
+                      "    if ((families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) && (families[i].queueFlags & VK_QUEUE_COMPUTE_BIT) && presents)")
+        text = change(text, "  const char **needed = window ? glfwGetRequiredInstanceExtensions(&window_extensions) : 0;", """
+  extern const char *const *pc_extensions(uint32_t *);
+  const char *const *needed = window ? glfwGetRequiredInstanceExtensions(&window_extensions) : pc_extensions(&window_extensions);""")
+        anchor = '  vk_check(vkQueueSubmit(vk.queue, 1, &info, frame->fence), "submitting commands");'
+        text = change(text, anchor, """
+  extern void pc_submit_lock(void),pc_unlock(void),pc_stage(int,const char *);
+  pc_stage(1,"Vulkan queue wait");
+  pc_submit_lock();
+  pc_stage(1,"Vulkan submit");
+""" + anchor + """
+  pc_unlock();
+  pc_stage(1,"Vulkan submission complete");""")
+    if name == "gx_vulkan.c":
+        text = "extern void pc_queue_idle(void);\n" + text.replace("vkQueueWaitIdle(vk.queue)", "pc_queue_idle()")
+        # The upstream heuristic splits long render passes to overlap GPU
+        # work with emulation. On the queue shared with SDL each such split
+        # can block behind another VSync. Keep the replay and native view
+        # together. Required drains, reads and explicit overrides still work.
+        text = change(text, '  if (kick_draws < 0) kick_draws = getenv("WII_RECOMP_KICK_DRAWS") ? atoi(getenv("WII_RECOMP_KICK_DRAWS")) : KICK_DRAWS;', """
+  extern int pc_shared;
+  if (kick_draws < 0) {
+    const char *override = getenv("WII_RECOMP_KICK_DRAWS");
+    kick_draws = override ? atoi(override) : (pc_shared ? 0 : KICK_DRAWS);
+  }""")
+        anchor = "  if (vk_picture_sink) read_picture_back(frame->draw, from);"
+        text = change(text, anchor, """
+  extern int pc_shared;
+  extern int pc_copy_gpu(VkCommandBuffer,VkImage,VkRect2D);
+  int pc_slot=-1;
+  if (pc_shared) {
+    efb_color_to_source(frame->draw);
+    pc_slot=pc_copy_gpu(frame->draw,vk.efb_color,clip_to_efb(from));
+    efb_color_to_target(frame->draw);
+  }
+""" + anchor)
+        text = change(text, "  if (vk_picture_sink) hand_picture_over(frame);", """
+  extern void pc_publish(int);
+  pc_publish(pc_slot);
+  if (vk_picture_sink) hand_picture_over(frame);""")
+        for call in ("read_picture_back(frame->draw, from)", "hand_picture_over(frame)"):
+            anchor = "if (vk_picture_sink) " + call + ";"
+            text = change(text, anchor, "if (vk_picture_sink && (!pc_sample || vk_picture_sink==pc_frame)) " + call + ";")
+        text = "extern int pc_sample;\nextern void pc_frame(const unsigned char *,int,int);\n" + text
+        text = change(text, "  VkDeviceMemory color_memory, depth_memory;", "  vk_scale=gx_scale_numerator;")
+        text = change(text, "  VkDeviceMemory scratch_memory;", "")
+        text = change(text, "static void create_efb(", """
+static int vk_scale;
+static VkDeviceMemory color_memory,depth_memory,scratch_memory;
+static void create_efb(""")
+        text = change(text, "  vk_create_device();", "  if (!vk.device) vk_create_device();")
+        text = change(text, "vk_create_instance_and_surface(window);", "if (!vk.instance) vk_create_instance_and_surface(window);")
+        text = change(text, "picture_ring = vk_create_ring((VkDeviceSize)EFB_PIXEL_WIDTH * EFB_PIXEL_HEIGHT * BYTES_PER_PIXEL, VK_BUFFER_USAGE_TRANSFER_DST_BIT)",
+                      "picture_ring = vk_create_read_ring((VkDeviceSize)EFB_PIXEL_WIDTH * EFB_PIXEL_HEIGHT * BYTES_PER_PIXEL)")
+        text += '\nextern void pc_device_idle(void);\n#include "vk_target.h"\n'
+    if name == "gx_gl.c":
+        start = text.index("  GLuint color, depth;")
+        end = text.index("  glGenFramebuffers(1, &copy_framebuffer);", start)
+        text = text[:start] + "  pc_gl_resize();\n" + text[end:]
+        text = text.replace("glBindFramebuffer(GL_READ_FRAMEBUFFER, efb);", "pc_readable(GL_COLOR_BUFFER_BIT|GL_DEPTH_BUFFER_BIT);")
+        text = change(text, "static void start(", (source / "gl_target.h").read_text() + "\nstatic void start(")
+        text = change(text, "static void vertices_send(", "static void send_immediate(")
+        text = change(text, "static void draw(", "static void draw_immediate(")
+        text = change(text, "static void clear(", (source / "gl_batch.h").read_text() + "\nstatic void clear(")
+        text = change(text, "static GLuint compile(", "static void flush_strips(void);\nstatic GLuint compile(")
+        # Only an actual state change needs to drain pending strips.
+        for anchor in ["glUseProgram(program);", "glUseProgram(shader);", "memcpy(block->last, data, bytes);"]:
+            text = change(text, anchor, "flush_strips(); " + anchor)
+        for fn in ("render_state", "viewport", "set_scissor", "texture_upload", "texture_bind",
+                   "clear", "prepare_copy", "present", "read_texture", "read_picture", "poke"):
+            heading = re.search(r"static (?:void|unsigned) " + fn + r"\([^)]*\) \{", text)[0]
+            text = change(text, heading, heading + "\n  flush_strips();")
+        start = text.index("static void shot(")
+        end = text.index("static void present(", start)
+        text = text[:start] + (source / "gl_read.h").read_text() + (source / "gl_post.h").read_text() + text[end:]
+        text = change(text, "  shot(from);", "  pc_gl_filter();\n  shot(from);")
+        text = "extern int pc_sample;\n" + text
+        if sys.platform == "win32":
+            text = windows_gl(text)
+    return text
+
+
+def runtime(upstream, work, source):
+    target = work / "runtime"
+    target.mkdir(parents=True, exist_ok=True)
+    for file in (upstream / "runtime").rglob("*"):
+        if not file.is_file() or file.name == "window.c":
+            continue
+        dest = target / file.relative_to(upstream / "runtime")
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if file.suffix != ".c":
+            if not dest.exists() or dest.read_bytes() != file.read_bytes():
+                shutil.copyfile(file, dest)
+            continue
+        text = file.read_text(encoding="utf8")
+        if file.name == "main.c":
+            anchor = "int main(int count, char **arguments) {"
+            text = change(text, anchor, '#include "pc.h"\n' + anchor + '\n  pc_init(&count, &arguments);')
+            text = change(text, "  gx_choose_scale();", "  gx_choose_scale();\n  pc_scale();")
+        elif file.name == "debug.c":
+            text = change(text, "  if (gap_ms > 20) {", """
+  extern void pc_timing(float,double,double,double,double,double,double);
+  pc_timing(gap_ms,stage_ticks[STAGE_IDLE]/60750.,stage_ticks[STAGE_STREAM]/60750.,
+            stage_ticks[STAGE_PRESENT]/60750.,stage_ticks[STAGE_HANDED]/60750.,
+            stage_ticks[STAGE_DISC]/60750.,stage_ticks[STAGE_AUDIO]/60750.);
+  if (gap_ms > 42 && frame_log) {""")
+        elif file.name == "drive.c":
+            anchor = '    open_file = fopen(sources[source], "rb");'
+            text = change(text, anchor, '    extern void pc_note(const char *,int); pc_note(sources[source],1);\n' + anchor)
+        elif file.name == "console.c":
+            anchor = "  files_save_all();\n  profile_save();\n  gap_flush();\n  dsp_record_end();"
+            text = change(text, anchor, anchor + '\n  extern void pc_end_test(void); pc_end_test();')
+        elif file.name == "files.c":
+            anchor = '  saves = chosen && *chosen ? chosen : "recomp/build/saves";'
+            text = change(text, anchor, anchor + '\n  extern void pc_save_root(const char *); pc_save_root(saves);')
+            text = change(text, 'snprintf(out, size, "%s%s", saves, path);',
+                          'extern void pc_save_path(const char *,char *,unsigned long); pc_save_path(path,out,size);')
+        elif file.name == "input.c":
+            # Sample on the guest controller clock, even between presented frames.
+            anchor = "  // A shake swings the remote back and forth along its length."
+            text = change(text, anchor, """
+  extern int pc_shaking(void);
+  if (!player && pc_shaking()) {
+    float swing = (now / (SHAKE_SWING_MS * TICKS_PER_MS)) % 2 ? 3.f : -3.f;
+    out->accel[1] += swing;
+    out->accel[2] -= swing;
+  }
+""" + anchor)
+        elif file.name == "pads.c":
+            # SDL virtual trigger axes return to the negative endpoint at rest.
+            text = change(text, "SDL_JOYSTICK_AXIS_MAX : 0);", "SDL_JOYSTICK_AXIS_MAX : SDL_JOYSTICK_AXIS_MIN);")
+            text = change(text, "  SDL_Event event;", '  SDL_Event event;\n  extern void pc_event(const SDL_Event *);')
+            text = change(text, "while (SDL_PollEvent(&event)) {",
+                          "while (SDL_PollEvent(&event)) {\n    pc_event(&event);")
+            text = change(text, "  input_pad_buttons(player, pad_wii_buttons(&state, layout));", """
+  if (player == 0) {
+    extern void pc_pad(SDL_Gamepad *, const float *, const float *, float, float);
+    pc_pad(pad->gamepad, pad->accel, pad->gyro, pad->pointer.x, pad->pointer.y);
+    input_pad_sampled(0);
+    show_outputs(pad, now_ms);
+    return;
+  }
+  input_pad_buttons(player, pad_wii_buttons(&state, layout));""")
+        elif file.name == "gx_gl.c":
+            start = text.index("  int window_width, window_height;", text.index("static void present("))
+            end = text.index("  glBindFramebuffer(GL_FRAMEBUFFER, efb);", start)
+            text = text[:start] + "  glBindFramebuffer(GL_READ_FRAMEBUFFER, efb);\n  shot(from);\n" + text[end:]
+        elif file.name == "gx_texture.c":
+            anchor = "  if (memo && memo->key == identity) return texture;"
+            text = change(text, anchor, """
+  extern unsigned pc_atlas(uint64_t, int, int);
+  unsigned marks = memo ? pc_atlas(memo->bytes_hash, width, height) : 0;
+  identity ^= marks;
+""" + anchor)
+            text = change(text, "  texture.rgba = pixels;", """
+  extern void pc_marks(uint8_t *, unsigned);
+  if (marks) pc_marks(pixels, marks);
+  extern void pc_lettering(uint64_t,unsigned,unsigned,uint8_t *);
+  if (memo) pc_lettering(memo->bytes_hash,width,height,pixels);
+  texture.rgba = pixels;""")
+        elif file.name == "gx_transform.c":
+            anchor = "  read_projection(values.projection);"
+            text = change(text, anchor, anchor + """
+  extern float pc_ui_ratio,pc_ui_offset;
+  values.projection[0][0] *= pc_ui_ratio;
+  values.projection[0][3] = values.projection[0][3]*pc_ui_ratio+pc_ui_offset;
+  extern int pc_wanted_aa(void);
+  if (!gx.xf[XF_PROJECTION+PROJECTION_ORTHOGRAPHIC] && pc_wanted_aa()==3) {
+    float offset=(gx_frame_number()&1 ? .5f : -.5f)*gx_scale_denominator/gx_scale_numerator;
+    values.projection[0][2] += offset/EFB_WIDTH;
+    values.projection[1][2] -= offset/EFB_HEIGHT;
+  }""")
+        elif file.name == "gx_draw.c":
+            # GX shifts both the viewport and clip rectangle for the centred
+            # bloom, shadow and reflection targets. Moving only the scissor
+            # clips the textured quad and leaves stale pixels in the EFB.
+            text = change(text, "  viewport_depth(&viewport.depth_near, &viewport.depth_far);", """
+  unsigned origin = gx.bp[BP_SCISSOR_OFFSET];
+  viewport.x += VIEWPORT_ORIGIN - 2 * (int)(origin & 0x3ff);
+  viewport.y += VIEWPORT_ORIGIN - 2 * (int)((origin >> 10) & 0x3ff);
+  viewport_depth(&viewport.depth_near, &viewport.depth_far);""")
+            text = change(text, "static void bind_texture(int map) {", """static uint64_t first_hash; static unsigned pc_draws, pc_vertices, pc_uploads;
+static void bind_texture(int map) {
+  if (!map) first_hash=0;""")
+            text = change(text, "  }\n}\n\n// No graphics API", """  }
+  if (!map) first_hash=entry->memo.bytes_hash;
+}
+
+// No graphics API""")
+            anchor = "  if (gx_inspect_draw("
+            text = change(text, anchor, """
+  pc_draws++; pc_vertices+=count;
+  extern int pc_scene_draw(uint64_t, Vertex *, int, int);
+  if (pc_scene_draw(last.maps & 1 ? first_hash : 0, gx_reserved, count, primitive)) {
+    last.valid = 0;
+    return;
+  }
+""" + anchor)
+            text = change(text, "  gx_inspect_frame();", """
+  extern void pc_scene_frame(void);
+  extern void pc_graphics(unsigned,unsigned,unsigned,unsigned,unsigned,unsigned,unsigned);
+  pc_graphics(pc_draws,pc_vertices,pc_uploads,gx_stats.copies,gx_stats.new_shaders,gx_stats.new_pipelines,gx_stats.waited_reads);
+  pc_draws=pc_vertices=pc_uploads=0;
+  pc_scene_frame();
+  gx_inspect_frame();""")
+            # A cache slot is checked once per frame. Only eviction of a
+            # slot used this frame may replace pixels of a pending draw.
+            anchor = "  cache[first].address = address;"
+            text = change(text, anchor, "  if (cache[first].checked_frame == frames + 1) pc_flush_frame();\n" + anchor)
+            text = change(text, "    if (texture.rgba) gx_backend", "    if (texture.rgba) pc_uploads++;\n    if (texture.rgba) gx_backend")
+            anchor = "  if (!same_values) gx_transform_apply(vertex);"
+            text = change(text, anchor, """
+  extern int pc_projection(const Vertex *, int);
+  if (pc_projection(gx_reserved, count)) same_values = 0;
+""" + anchor)
+        elif file.name == "gx_shot.c":
+            text = change(text, "  vk_picture_sink = 0;", """
+  extern void pc_frame(const uint8_t *, int, int);
+  extern int pc_shared;
+  vk_picture_sink = pc_shared ? 0 : pc_frame;""")
+        put(dest, renderer(file.name, text, source))
+    shader = (source / "post.comp").read_text(encoding="utf8")
+    common = shader[shader.index("const vec3 weights"):shader.index("vec3 filterAt")]
+    common += shader[shader.index("vec3 filterAt"):shader.index("void main()")]
+    put(target / "filter.inc", "\n".join(json.dumps(line) for line in common.splitlines(True)))
+    put(target / "post.inc", "\n".join(json.dumps(line) for line in shader.splitlines(True)))
+    for file in source.iterdir():
+        if file.suffix in {".c", ".h"}:
+            put(target / file.name, file.read_text(encoding="utf8"))
+    (work / "translate").mkdir(exist_ok=True)
+    shutil.copyfile(upstream / "translate/title.def", work / "translate/title.def")
