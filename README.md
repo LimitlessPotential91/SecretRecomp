@@ -2,15 +2,7 @@
 
 An experimental native Windows and Linux port for **Sonic and the Secret Rings, USA, revision 0**. The builder accepts a local Wii **RVZ or ISO** with disc ID `RSRE8P`. The game and generated game code are excluded from the source package.
 
-## Play the existing Linux build
-
-Run `./build/SecretRings`. Keep `title.so` and the `game` directory beside it. The first launch creates save data and shader caches there. Press **Enter** at the title screen.
-
-Choose **Options → PC Settings** below Voice Settings. During a mission, select **Options** between Status and Quit on the pause screen. **F1** also opens the PC page from Options or pause. Back or Save and Return writes `build/PCSettings.ini`. Older numeric and named profiles migrate on launch. Quit to Desktop is below Special Book and asks for a second selection.
-
-Menu navigation stays independent of gameplay bindings. Use the arrows, Enter and Escape, or the D-pad or left stick with A and B (Cross and Circle on PlayStation). Move the mouse over a row and left-click to select. Use the mouse wheel to scroll PC settings. The mouse steers the original cursor through recognized menu layouts. Some secondary screens only accept clicks on the current selection.
-
-## Build on your own computer
+## Installation and building
 
 Use a 64-bit PC with AVX2, BMI and FMA, Python 3.10+ with Tk, Git and at least 9 GB of free space. First build needs network access to get the pinned recompiler and a checksum-verified disc extractor. No disc data is uploaded. Source paths may contain spaces. The output directory must be writable and the game must be closed during rebuilding.
 
@@ -23,7 +15,7 @@ sudo dnf install python3-tkinter git clang ninja-build glfw-devel SDL3-devel SDL
 ./Builder.sh
 ```
 
-On this Bazzite workspace the builder already finds the local SDK in `.local/sdk/usr`. No system packages were changed. On another immutable system, use a development container with the packages above. The host must have compatible shared libraries and graphics drivers to run the result.
+On immutable Linux distributions, use a development container with the packages above. The host must have compatible shared libraries and graphics drivers to run the result.
 
 ### Windows 10 or 11 x64
 
@@ -37,7 +29,7 @@ Use `C:\msys64` or set `MSYS2_ROOT` to the MSYS2 installation folder. Open **Bui
 
 ### Builder
 
-Select the image and choose **Build native game**, then **Play**. The first translation and compilation can take several minutes. A large translation unit can take longer than the rest. Details are in `.local/build.log`.
+Select the image and choose **Build native game**, then **Play**. The first translation and compilation can take several minutes. Details are in `.local/build.log`.
 
 Command-line equivalents on Linux follow. Windows uses `python` in place of `python3`.
 
@@ -47,7 +39,15 @@ python3 builder.py "/path/to/game.iso"
 python3 builder.py --rebuild
 ```
 
-The last command reuses extracted data. The builder pins [Wii Recomp](https://github.com/Zontex/wii-recomp/tree/b4ffa87a4efb188340b9a4d87008ef670b576adc) and uses its [nodtool](https://github.com/encounter/nod) extraction helper. It checks the main program hash before applying the Options hook. The generated low-level C is under `.local/work/recomp/build/generated/`. It is a static translation, with original variable names and types generally unavailable. Clang compiles the game to the native title library. The executable supplies graphics, input, audio, storage and other Wii services. The runtime can interpret code missed by static translation.
+The last command reuses extracted data. The builder uses a pinned version of [Wii Recomp](https://github.com/Zontex/wii-recomp/tree/b4ffa87a4efb188340b9a4d87008ef670b576adc) and the [nodtool](https://github.com/encounter/nod) extraction helper.
+
+## Playing the game
+
+After building, select **Play** in the builder. Alternatively, launch `./build/SecretRings` on Linux or `build\SecretRings.exe` on Windows. Keep the generated title library, game directory and required runtime libraries alongside the executable. The first launch creates save data and shader caches. Press **Enter** at the title screen.
+
+Choose **Options → PC Settings** below Voice Settings. During a mission, select **Options** between Status and Quit on the pause screen. **F1** also opens the PC page from Options or pause. Back or Save and Return writes `build/PCSettings.ini`. Older numeric and named profiles migrate on launch. Quit to Desktop is below Special Book and asks for a second selection.
+
+Menu navigation stays independent of gameplay bindings. Use the arrows, Enter and Escape, or the D-pad or left stick with A and B (Cross and Circle on PlayStation). Move the mouse over a row and left-click to select. Use the mouse wheel to scroll PC settings. The mouse steers the original cursor through recognized menu layouts. Some secondary screens only accept clicks on the current selection.
 
 ## Controls
 
@@ -89,18 +89,9 @@ Optional gyro mode requires an SDL controller and driver that expose motion sens
 - Frame Rate Limiter supports 30, 60, 120 and Unlimited. Gameplay still advances at 30 Hz. At 60 and 120 the renderer draws one or three intermediate 3D views per game tick. It uses matching mesh transforms and character vertices, with the original HUD and textures. Unlimited can present as often as the system allows, with up to 120 distinct views per second.
 - Scene cuts, newly visible objects, some effects and menu animations can move at the original rate. If a scene needs an immediate graphics read, the game can skip interpolation for that frame. Extra views increase GPU work and memory use. Use the 30 fps option for the lowest cost. Only TAA mixes colour from another frame.
 - **FPS Overlay** shows display and game rates, process CPU and RAM, and device GPU usage where available. GPU usage displays N/A if the driver exposes no supported counter.
-- **Debug Menu → Performance Logging** writes CSV files in `~/.config/SecretRecomp` (on Windows, under the user profile if HOME is unset). Each file contains per-frame timing, draw and transfer counts, shader activity, scene estimates, recent file and sound requests, input events and resource usage. On Vulkan, `gx_submits` counts game graphics batches per game tick and `queue_wait_ms` measures their combined time waiting to use the queue. The wait overlaps other timing columns. Switch logging off before collecting the file.
+- **Debug Menu → Performance Logging** writes CSV files in `~/.config/SecretRecomp` (on Windows, under the user profile if HOME is unset). Each file contains per-frame timing, draw and transfer counts, shader activity, scene estimates, recent file and sound requests, input events and resource usage. Switch logging off before collecting the file.
 - **Debug Menu → Crash and Hang Logging** creates a separate `diagnostic-*.log` in the same folder. It records runtime messages, reported faults and frame counts. An independent thread records the display and graphics stages when a frame counter stays unchanged for one second. It flags a possible hang at five seconds and records recovery. Long loads can trigger this warning. If the entire process stops, the last written entry may be the only clue. Turn this on before reproducing the issue and share the newest log after checking it for private paths. It works independently of Performance Logging and does not change saving.
-- See [PROGRESS.md](PROGRESS.md) for results and limitations. `python3 -m unittest discover -s tests` checks the builder without game data. After building on Linux, `python3 tests/smoke.py`, `python3 tests/menus.py` and `python3 tests/diagnostics.py` use temporary saves. `python3 tests/benchmark.py --resolution 2160p --aa TAA --fps 60` measures offscreen Vulkan and excludes the desktop blit. Add `--vsync --duration 120` for a prolonged blocking presentation test. The benchmark checks the entire log for a stall, including menus.
-
-To reproduce the heavy drawing load at the opening of Levitated Ruin, run `python3 tests/benchmark.py --levitated-ruin --resolution 1440p --fps 60 --vsync`. This Linux test needs a populated first Adventure slot in `build/saves`. It copies the saves, enables mission selection in the temporary profile and verifies that dense frames usually use a single Vulkan submission. With VSync enabled, the offscreen display simulates a blocking 60 Hz refresh. The report includes the number of game updates taking at least 49 ms on frames with 6,000 or more draws. The test also checks for intermediate frames at higher limits and verifies they are disabled at 30 fps. For a 120 fps run, use `--fps 120` and omit `--vsync`. The test covers the opening of the mission only.
-
-After building, run the synthetic geometry regression on Linux with SDL3 headers and a C compiler. This test uses synthetic triangles and checks a character joint, a moving surface, static HUD geometry, a camera cut and the frame limiter.
-
-```sh
-cc -I.local/sdk/usr/include -I.local/work/recomp/runtime -Isrc tests/motion.c src/motion.c -lm -o .local/check-motion
-.local/check-motion
-```
+- See [PROGRESS.md](PROGRESS.md) for known limitations.
 
 ## Testing missions and abilities
 
