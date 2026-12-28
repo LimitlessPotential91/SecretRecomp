@@ -4,6 +4,14 @@
 
 The Linux executable is `build/SecretRings`. Rebuild the executable and title library together with `./Builder.sh --rebuild`. The source-only package is `SecretRecomp-source.zip`.
 
+### December 28 • Launchers and Windows build repair
+
+- Produced `SecretRecompLauncher.exe` and `SecretRecompLauncher.Appimage` for x86-64. Both include the source integration and a private Python/Tk runtime. Build Game checks dependencies, installs missing tools, verifies the disc with DolphinTool and uses the pinned nodtool extraction path. Play reuses the per-user build. Source CLI builds accept `--setup`.
+- Reproduced all three Windows portability errors using MSYS2 Vulkan headers and an early Vulkan include. The identical check passed with `-DVK_ENABLE_BETA_EXTENSIONS`. Enabled it on Windows Vulkan compilation units, guarded the upstream definition, selected the installed Vulkan import library and resolved the Clang cpuid and MinGW intrinsic header conflict.
+- Cross-compiled and linked both `SecretRings.exe` and `title.dll` with Clang 23, LLD and CLANG64 headers and libraries on Linux. The Windows Ninja graph built 108 console objects and 212 title objects. Checked the title's executable import and exported entry point. Verified that the relevant MSYS2 packages contain Tkinter and llvm-objdump. Windows installation, native GUI execution, automatic DLL deployment and gameplay remain untested on Windows. The launcher is unsigned.
+- Tested the AppImage in extraction mode on Bazzite with a fresh private data directory. Automatic setup downloaded and verified the tools, extracted the supplied RVZ and built the game. The resulting build passed the native startup, configuration, controller and rendered-frame smoke test. Checked CMake runtime repair, cached rebuilding and the GUI Build Game action on an isolated virtual display. ISO header tests passed. No full ISO build was run.
+- Passed 11 Python tests plus the motion, strict compiler, startup, menu, save, input and diagnostics checks. The existing Linux executable, title library, settings and saves retained their earlier checksums. The source package excludes all launcher binaries, extracted games, translated game code and private test files.
+
 ### December 28 • Scenery and enemy interpolation
 
 - Reproduced the failure with synthetic geometry in `tests/motion.c`. During a turn, normalising matrix rows after interpolating translation separated vertices from their intended positions. A small error was magnified when geometry was far from its local origin. The shared renderer now interpolates all 12 transform components together, keeping each transformed vertex on the line between its camera-space endpoints.

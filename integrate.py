@@ -356,12 +356,22 @@ def runtime(upstream, work, source):
             continue
         dest = target / file.relative_to(upstream / "runtime")
         dest.parent.mkdir(parents=True, exist_ok=True)
+        if file.name == "gx_vulkan.h" and sys.platform == "win32":
+            # Already defined before forced includes by the Windows compile rule.
+            header = file.read_text(encoding="utf8")
+            header = header.replace("#define VK_ENABLE_BETA_EXTENSIONS", "#ifndef VK_ENABLE_BETA_EXTENSIONS\n#define VK_ENABLE_BETA_EXTENSIONS").replace("#include <vulkan/vulkan.h>", "#endif\n#include <vulkan/vulkan.h>")
+            if not dest.exists() or dest.read_text(encoding="utf8") != header:
+                dest.write_text(header, encoding="utf8")
+            continue
         if file.suffix != ".c":
             if not dest.exists() or dest.read_bytes() != file.read_bytes():
                 shutil.copyfile(file, dest)
             continue
         text = file.read_text(encoding="utf8")
         if file.name == "main.c":
+            if sys.platform == "win32":
+                # Clang's cpuid.h macro conflicts with SDL's MinGW intrin.h.
+                text = change(text, "#include <cpuid.h>", "#include <intrin.h>\n#include <cpuid.h>")
             anchor = "int main(int count, char **arguments) {"
             text = change(text, anchor, '#include "pc.h"\n' + anchor + '\n  pc_init(&count, &arguments);')
             text = change(text, "  gx_choose_scale();", "  gx_choose_scale();\n  pc_scale();")

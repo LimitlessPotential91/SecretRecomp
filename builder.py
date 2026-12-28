@@ -10,8 +10,15 @@ import sys
 import threading
 
 import integrate
+import dependencies as deps
 
-ROOT = Path(__file__).resolve().parent
+SOURCE = Path(__file__).resolve().parent
+PACKAGED = os.environ.get("SECRET_RECOMP_PACKAGED") == "1"
+ROOT = SOURCE
+if PACKAGED:
+    base = Path(os.environ["LOCALAPPDATA"]) if sys.platform == "win32" else Path(os.getenv("XDG_DATA_HOME") or Path.home() / ".local/share")
+    ROOT = base / "SecretRecomp"
+    ROOT.mkdir(parents=True, exist_ok=True)
 LOCAL = ROOT / ".local"
 ENGINE = LOCAL / "wii-recomp"
 WORK = LOCAL / "work/recomp"
@@ -25,7 +32,10 @@ WINDOWS = sys.platform == "win32"
 EXT = ".exe" if WINDOWS else ""
 TITLE = "title.dll" if WINDOWS else "title.so"
 PROGRAM = "SecretRings" + EXT
-MSYS = Path(os.getenv("MSYS2_ROOT", "C:/msys64")) / "clang64"
+MSYS = Path(os.getenv("MSYS2_ROOT") or (LOCAL / "msys64" if PACKAGED or not Path("C:/msys64").exists() else "C:/msys64")) / "clang64"
+PYTHON = Path(sys.executable)
+if WINDOWS and PYTHON.name.lower() == "pythonw.exe":
+    PYTHON = PYTHON.with_name("python.exe")
 
 
 def validate(path):
@@ -52,7 +62,10 @@ def environment():
     env["PYTHONUTF8"] = "1"
     sdk = LOCAL / "sdk/usr"
     if WINDOWS:
-        env["PATH"] = str(MSYS / "bin") + os.pathsep + env["PATH"]
+        env.pop("VULKAN_SDK", None)
+        env["MSYS2_ROOT"] = str(MSYS.parent)
+        env["MSYSTEM"] = "CLANG64"
+        env["PATH"] = os.pathsep.join([str(MSYS / "bin"), env["PATH"], str(MSYS.parent / "usr/bin")])
     elif (sdk / "bin/clang").exists():
         env.update(SDL3_PREFIX=str(sdk), CPATH=str(sdk / "include"),
                    LIBRARY_PATH=str(sdk / "lib64"), LD_LIBRARY_PATH=str(sdk / "lib64"),
@@ -60,10 +73,27 @@ def environment():
     return env
 
 
+def executable(name, env):
+    path = shutil.which(str(name), path=env["PATH"])
+    if not path:
+        raise RuntimeError(f"Missing executable {name}. Check PATH and build dependencies.")
+    return path
+
+
 def run(command, cwd=ROOT, log=None):
     with (LOCAL / "build.log").open("a", encoding="utf8") as stream:
-        proc = subprocess.Popen(command, cwd=cwd, env=environment(), stdout=subprocess.PIPE,
-                                stderr=subprocess.STDOUT, text=True, errors="replace")
+        env = environment()
+        if not Path(cwd).is_dir():
+            raise RuntimeError(f"Missing working directory {cwd}")
+        cmd = [executable(command[0], env), *command[1:]]
+        stream.write(subprocess.list2cmdline(cmd) + "\n")
+        stream.flush()
+        try:
+            proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
+                                    stderr=subprocess.STDOUT, text=True, errors="replace",
+                                    creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0)
+        except OSError as exc:
+            raise RuntimeError(f"Cannot start {cmd[0]} in {cwd}: {exc}") from exc
         last = []
         for line in proc.stdout:
             stream.write(line)
@@ -71,23 +101,54 @@ def run(command, cwd=ROOT, log=None):
             if log and line.startswith("["):
                 log(line.strip()[:100])
         if proc.wait():
-            raise RuntimeError("".join(last)[-1200:] + "\nSee .local/build.log for details.")
+            raise RuntimeError(f"{cmd[0]} failed ({proc.returncode})\n" + "".join(last)[-1200:] + "\nSee .local/build.log for details.")
 
 
-def prepare(log):
+def windows_rules(text, prefix):
+    # Set the feature guard before *any* forced or indirect Vulkan include.
+    text = text.replace("-DGX_WITH_VULKAN", "-DVK_ENABLE_BETA_EXTENSIONS -DGX_WITH_VULKAN")
+    if (prefix / "lib/libvulkan.dll.a").exists():
+        text = text.replace("-lvulkan-1.dll", "-lvulkan")
+    else:
+        text = text.replace("-lvulkan-1.dll", "-lvulkan-1")
+    return text.replace("-lwinmm", "-lwinmm -lpsapi")
+
+
+def prepare(log, auto=False):
     LOCAL.mkdir(exist_ok=True)
     (LOCAL / "build.log").write_text("")
+    log("Checking build dependencies")
+    problems = deps.missing(MSYS, environment())
+    if WINDOWS:
+        try:
+            import tkinter
+        except ImportError:
+            raise RuntimeError("Missing Python Tkinter. Install Python with Tcl/Tk support.")
+        if auto and (problems or not (MSYS / "bin/7z.exe").exists()):
+            deps.install_windows(MSYS, run, log)
+    elif auto and problems:
+        deps.install_linux(LOCAL, run, log)
+    problems = deps.missing(MSYS, environment())
+    if not WINDOWS and not auto and "cmake" in problems:
+        problems.remove("cmake")  # Linux Ninja generation does not use CMake.
+    if problems:
+        raise RuntimeError("Missing dependencies: " + ", ".join(problems) + ". See README.md.")
+    tools = ["git", "clang", "ninja"]
+    if auto or WINDOWS:
+        tools.append("cmake")
+    for name in tools:
+        run([name, "--version"])
+    if WINDOWS:
+        run([MSYS / "bin/llvm-objdump.exe", "--version"])
+        run([MSYS / "bin/ld.lld.exe", "--version"])
     if not (ENGINE / ".git").exists():
         log("Fetching the Wii Recomp source")
         run(["git", "init", "-q", str(ENGINE)])
     if not (ENGINE / "recomp/translate/emit.py").exists():
         run(["git", "fetch", "--depth=1", REMOTE, REV], ENGINE)
         run(["git", "-c", "core.autocrlf=false", "checkout", "--detach", REV], ENGINE)
-    if subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ENGINE, text=True).strip() != REV:
+    if subprocess.check_output([executable("git", environment()), "rev-parse", "HEAD"], cwd=ENGINE, env=environment(), text=True).strip() != REV:
         raise RuntimeError("Unexpected Wii Recomp revision in .local/wii-recomp.")
-    for tool in ["clang", "ninja"]:
-        if not shutil.which(tool, path=environment()["PATH"]):
-            raise RuntimeError(f"Missing {tool}. See README.md for build dependencies.")
     OUT.mkdir(exist_ok=True)
     (BUILD / "obj").mkdir(parents=True, exist_ok=True)
 
@@ -102,7 +163,7 @@ def extract(image, log):
         return
     log("Extracting and validating the game partition")
     staging = LOCAL / "incoming"
-    run([sys.executable, ENGINE / "recomp/tools/extract_disc.py", image,
+    run([PYTHON, ENGINE / "recomp/tools/extract_disc.py", image,
          "--into", staging, "--force"])
     check_game(staging)
     if DISC.exists():
@@ -116,33 +177,33 @@ def extract(image, log):
 
 def compile_game(log):
     upstream = ENGINE / "recomp"
-    integrate.runtime(upstream, WORK, ROOT / "src")
+    integrate.runtime(upstream, WORK, SOURCE / "src")
     generated = BUILD / "generated"
     if not (generated / "translated").exists():
         log("Translating the PowerPC program and its modules")
-        run([sys.executable, upstream / "translate/emit.py", DISC / "sys/main.dol",
+        run([PYTHON, upstream / "translate/emit.py", DISC / "sys/main.dol",
              generated, "--all-code", "--virtual-bluetooth", "--scale", "1"])
         if not (generated / "title.c").exists():
             raise RuntimeError("Translation did not produce a title.")
         (generated / "translated").touch()
     integrate.patch_title(generated)
     log("Preparing Vulkan and OpenGL")
-    run([sys.executable, upstream / "translate/build_file.py", BUILD, "vulkan,opengl"])
+    run([PYTHON, upstream / "translate/build_file.py", BUILD, "vulkan,opengl"])
     ninja = BUILD / "build.ninja"
     text = ninja.read_text(encoding="utf8")
     # Quote the embedding tool and interpreter for workspaces containing spaces.
-    text = text.replace(f'{Path(sys.executable).as_posix()} {(upstream / "translate/embed.py").as_posix()}',
-                        f'"{Path(sys.executable).as_posix()}" "{(upstream / "translate/embed.py").as_posix()}"')
+    text = text.replace(f'{PYTHON.as_posix()} {(upstream / "translate/embed.py").as_posix()}',
+                        f'"{PYTHON.as_posix()}" "{(upstream / "translate/embed.py").as_posix()}"')
     prefix = environment().get("SDL3_PREFIX")
     if prefix and " " in prefix:
         for sub in ("include", "lib64", "lib"):
             path = f"{prefix}/{sub}"
             text = text.replace(path + " ", f'"{path}" ')
     if WINDOWS:
-        text = text.replace("-lwinmm", "-lwinmm -lpsapi")
+        text = windows_rules(text, MSYS)
         clang = (MSYS / "bin/clang.exe").as_posix()
         text = text.replace("command = " + clang, f'command = "{clang}"')
-    if not WINDOWS and Path("/usr/lib64/libshaderc_shared.so").exists() and not Path("/usr/lib64/libshaderc.so").exists():
+    if not WINDOWS and deps.shaderc_shared(environment()):
         text = text.replace(" -lshaderc ", " -lshaderc_shared ")
     # Preserve the Windows import library's executable name.
     text = text.replace("wii-recomp" + EXT + " | libconsole.a", PROGRAM + " | libconsole.a")
@@ -174,12 +235,15 @@ def compile_game(log):
     log(f"Ready   {OUT / PROGRAM}")
 
 
-def build(image, log=print):
+def build(image, log=print, auto=False):
+    if sys.version_info < (3, 10):
+        raise RuntimeError("Python 3.10 or later with Tkinter is required.")
     if image:
         image = image.resolve()
         validate(image)
-    prepare(log)
+    prepare(log, auto)
     if image:
+        deps.check_disc(image, LOCAL, environment(), run, log, auto)
         extract(image, log)
     check_game(DISC)
     compile_game(log)
@@ -189,14 +253,18 @@ def gui():
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
     win = tk.Tk()
-    win.title("Secret Recomp   /   Local builder")
+    win.title("SecretRecomp Launcher")
     win.minsize(590, 280)
     body = ttk.Frame(win, padding=24)
     body.pack(fill="both", expand=True)
     body.columnconfigure(0, weight=1)
     ttk.Label(body, text="Sonic and the Secret Rings", font=("TkDefaultFont", 18, "bold")).grid(sticky="w")
     ttk.Label(body, text="USA   /   RSRE8P     •     Select your RVZ or ISO disc image").grid(sticky="w", pady=(6, 18))
-    files = [p for p in ROOT.iterdir() if p.suffix.lower() in {".rvz", ".iso"}]
+    images = Path(os.environ.get("SECRET_LAUNCH_DIR", ROOT))
+    try:
+        files = [p for p in images.iterdir() if p.suffix.lower() in {".rvz", ".iso"}]
+    except OSError:
+        files = []
     path = tk.StringVar(value=str(files[0]) if len(files) == 1 else "")
     ttk.Entry(body, textvariable=path, width=55).grid(row=2, column=0, sticky="ew")
 
@@ -205,20 +273,25 @@ def gui():
         if p:
             path.set(p)
     ttk.Button(body, text="Browse", command=choose).grid(row=2, column=1, padx=(10, 0))
-    status = tk.StringVar(value="The first build downloads tools. Your game data stays local.")
-    ttk.Label(body, textvariable=status, wraplength=535).grid(columnspan=2, sticky="w", pady=14)
+    status = tk.StringVar(value="Build Game installs missing tools and may request system approval. Your game data stays local.")
+    ttk.Label(body, textvariable=status, wraplength=535, width=60).grid(columnspan=2, sticky="w", pady=14)
     progress = ttk.Progressbar(body, mode="indeterminate")
     progress.grid(columnspan=2, sticky="ew", pady=(0, 18))
     events = queue.Queue()
 
     def worker(image):
         try:
-            build(image, events.put)
+            build(image, events.put, auto=True)
             events.put(True)
         except Exception as exc:
             events.put(exc)
 
     def start():
+        if not path.get():
+            choose()
+            if not path.get():
+                return
+        status.set("Preparing build…")
         go.config(state="disabled")
         play.config(state="disabled")
         progress.start()
@@ -234,17 +307,27 @@ def gui():
             go.config(state="normal")
             if event is True:
                 play.config(state="normal")
+                status.set("Build complete. Select Play to launch the game.")
             else:
+                if (OUT / PROGRAM).exists() and (OUT / TITLE).exists():
+                    play.config(state="normal")
                 status.set("Build stopped")
-                messagebox.showerror("Build stopped", str(event))
+                messagebox.showerror("Build stopped", f"{event}\n\nBuild log: {LOCAL / 'build.log'}")
         win.after(100, update)
 
-    go = ttk.Button(body, text="Build native game", command=start)
+    go = ttk.Button(body, text="Build Game", command=start)
     go.grid(row=5, column=0, sticky="w")
-    play = ttk.Button(body, text="Play", command=lambda: subprocess.Popen([OUT / PROGRAM], cwd=OUT))
+    def launch():
+        try:
+            subprocess.Popen([OUT / PROGRAM], cwd=OUT, env=environment())
+        except OSError as exc:
+            messagebox.showerror("Launch failed", f"Cannot start {OUT / PROGRAM}: {exc}")
+    play = ttk.Button(body, text="Play", command=launch)
     play.grid(row=5, column=1)
-    if not (OUT / PROGRAM).exists():
+    if not (OUT / PROGRAM).exists() or not (OUT / TITLE).exists():
         play.config(state="disabled")
+    else:
+        status.set("Game installed. Select Play or choose a disc image to rebuild.")
     update()
     win.mainloop()
 
@@ -253,8 +336,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", nargs="?", type=Path)
     parser.add_argument("--rebuild", action="store_true", help="Use the existing private game folder")
+    parser.add_argument("--setup", action="store_true", help="Install missing dependencies before building")
     args = parser.parse_args()
     if args.image or args.rebuild:
-        build(args.image)
+        try:
+            build(args.image, auto=args.setup or PACKAGED)
+        except (OSError, RuntimeError, ValueError) as exc:
+            parser.exit(1, f"Build stopped: {exc}\n")
     else:
-        gui()
+        try:
+            gui()
+        except ImportError as exc:
+            sys.exit(f"Missing Python with Tkinter ({exc}). Install Tcl/Tk or use the packaged launcher.")

@@ -11,7 +11,7 @@ Secret Recomp is currently in active development. Bugs, crashes, graphical issue
 | Platform | Testing status |
 |---|---|
 | Linux | 🟡 Experimental |
-| Windows | ⚪ Untested |
+| Windows | Cross-compiled on Linux. Native execution untested. |
 
 ### Game mode compatibility
 
@@ -26,42 +26,53 @@ Bug reports and compatibility feedback are welcome through the GitHub Issues sec
 
 ## Installation and building
 
-Use a 64-bit PC with AVX2, BMI and FMA, Python 3.10+ with Tk, Git and at least 9 GB of free space. First build needs network access to get the pinned recompiler and a checksum-verified disc extractor. No disc data is uploaded. Source paths may contain spaces. The output directory must be writable and the game must be closed during rebuilding.
+### Single-file launchers
 
-### Linux
+Download the file for your operating system. You need an x86-64 CPU with AVX2, BMI and FMA, a working graphics driver, internet for setup and about 15 GB of free space for the first build. Supply your own USA revision 0 RVZ or ISO. No disc data is uploaded.
 
-Install Clang, Ninja, GLFW, SDL 3.2 or newer, SDL3_ttf for serif menu text, Vulkan headers and loader, shaderc, OpenGL headers, BlueZ and ALSA development files. For Fedora with a writable system installation, the packages are available with
+- **Windows 10 or 11 x64** — open `SecretRecompLauncher.exe`. The launcher uses Windows PowerShell and extracts its bundled Python and Tk to your local app data. The launcher is unsigned. Only run a copy from a source you trust.
+- **Linux x86-64** — mark `SecretRecompLauncher.Appimage` executable in file properties or run `chmod +x SecretRecompLauncher.Appimage`, then open it. If FUSE is unavailable, use `./SecretRecompLauncher.Appimage --appimage-extract-and-run`. A graphical session with X11 or XWayland is required for Tk.
+
+Choose **Browse**, select the image and press **Build Game**. Allow the dependency installation prompts. The first build can take several minutes. Press **Play** when it finishes. On later launches, use **Play** directly. Close the game before rebuilding. Keep the launcher open while building.
+
+The launchers keep game files and tools in a writable per-user directory. On Windows this is `%LOCALAPPDATA%\SecretRecomp`. On Linux it is `$XDG_DATA_HOME/SecretRecomp` or `~/.local/share/SecretRecomp`. The executable is inside `build` and the build log is in `.local/build.log`. The source builder uses the project directory instead. Moving the launcher does not move the game.
+
+Windows setup uses a private MSYS2 installation by default. It downloads a checksum-pinned MSYS2 base and runs pacman to install the CLANG64 tools. It also checks the Microsoft Visual C++ x64 runtime required by DolphinTool and requests installation of the Microsoft-signed redistributable if needed. Windows may request administrator approval.
+
+Linux setup uses APT, DNF or pacman with PolicyKit approval for missing system packages. Your distribution must provide SDL3 development packages and a compatible toolchain. On Fedora Atomic desktops such as Bazzite it uses DNF, RPM signature checks and cpio to extract development packages privately. This path expects the host compiler support libraries, system headers, graphics and sound runtimes. On unsupported distributions use the manual setup below. The launcher cannot install graphics drivers.
+
+### Windows source installation
+
+1. Extract `SecretRecomp-source.zip` to a writable directory. Install [MSYS2](https://www.msys2.org/) in `C:\msys64` or set the Windows environment variable `MSYS2_ROOT` to the installation folder. Use a current, fully updated installation. If pacman asks to close the terminal during a system update, reopen the CLANG64 shell and finish the update.
+2. Open **MSYS2 CLANG64** and paste this single package command. It includes Git, Python, Tcl/Tk, the compiler, linker, LLVM utilities, CMake, Ninja, the graphics libraries and 7-Zip.
 
 ```sh
-sudo dnf install python3-tkinter git clang ninja-build glfw-devel SDL3-devel SDL3_ttf liberation-serif-fonts vulkan-headers vulkan-loader-devel libshaderc-devel libglvnd-devel bluez-libs-devel alsa-lib-devel
+pacman -S --needed git mingw-w64-clang-x86_64-{python,tk,clang,llvm,llvm-tools,lld,winpthreads,cmake,ninja,sdl3,sdl3-ttf,glfw,vulkan-headers,vulkan-loader,shaderc,7zip}
+```
+
+3. Double-click **Builder.bat** from the source folder. Select your image and press **Build Game**. The builder will fetch DolphinTool from the [official Dolphin distribution](https://dolphin-emu.org/download/) and the pinned nodtool extractor separately. To supply DolphinTool yourself, keep it with its support files and add its directory to PATH. For manual command-line builds install the [Visual C++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) if needed.
+4. Use **Play** or open `build\SecretRings.exe`. Keep `title.dll`, the copied CLANG64 DLLs and the game directory beside the executable. If the compiler reports missing Vulkan portability types, rebuild from the updated builder so it regenerates Ninja flags. CLANG64 supplies its own Vulkan headers and loader.
+
+### Linux source installation
+
+Use Python 3.10+ with Tk, Git, Clang, Ninja, CMake, GLFW, SDL 3.2+, SDL3_ttf, Vulkan headers and loader, Shaderc, OpenGL, BlueZ and ALSA development files. On writable Fedora systems run
+
+```sh
+sudo dnf install python3-tkinter git gcc clang ninja-build cmake glfw-devel SDL3-devel SDL3_ttf liberation-serif-fonts vulkan-headers vulkan-loader-devel libshaderc-devel libglvnd-devel bluez-libs-devel alsa-lib-devel
 ./Builder.sh
 ```
 
-On immutable Linux distributions, use a development container with the packages above. The host must have compatible shared libraries and graphics drivers to run the result.
+### Command line
 
-### Windows 10 or 11 x64
-
-Install Git, Python for Windows with Tk and [MSYS2](https://www.msys2.org/). In an MSYS2 shell install the CLANG64 toolchain and libraries.
+Use `python3` on Linux or `Builder.bat` in place of `python3 builder.py` on Windows. Add `--setup` to install missing dependencies. Source CLI builds without this flag use installed packages. Existing Linux setups can still extract with nodtool alone.
 
 ```sh
-pacman -S --needed mingw-w64-clang-x86_64-{clang,llvm,lld,ninja,glfw,sdl3,sdl3-ttf,vulkan-headers,vulkan-loader,shaderc}
-```
-
-Use `C:\msys64` or set `MSYS2_ROOT` to the MSYS2 installation folder. Open **Builder.bat** from Windows with native Python on PATH. The builder targets `build\SecretRings.exe` with `title.dll` and its required CLANG64 libraries. Windows execution is currently untested.
-
-### Builder
-
-Select the image and choose **Build native game**, then **Play**. The first translation and compilation can take several minutes. Details are in `.local/build.log`.
-
-Command-line equivalents on Linux follow. Windows uses `python` in place of `python3`.
-
-```sh
-python3 builder.py "/path/to/game.rvz"
-python3 builder.py "/path/to/game.iso"
+python3 builder.py --setup "/path/to/game.rvz"
+python3 builder.py --setup "/path/to/game.iso"
 python3 builder.py --rebuild
 ```
 
-The last command reuses extracted data. The builder uses a pinned version of [Wii Recomp](https://github.com/Zontex/wii-recomp/tree/b4ffa87a4efb188340b9a4d87008ef670b576adc) and the [nodtool](https://github.com/encounter/nod) extraction helper.
+The builder uses [Wii Recomp](https://github.com/Zontex/wii-recomp/tree/b4ffa87a4efb188340b9a4d87008ef670b576adc), checks the disc header with DolphinTool and uses [nodtool](https://github.com/encounter/nod) to validate and extract the game partition. Rebuilding uses the previously extracted files.
 
 ## Playing the game
 
@@ -129,6 +140,10 @@ After building on Linux, run the following from the project folder with the SDL 
 cc -I.local/sdk/usr/include -I.local/work/recomp/runtime -Isrc -O2 tests/motion.c src/motion.c -lm -o .local/checkgeometry
 .local/checkgeometry
 ```
+
+## Rebuilding the launchers
+
+On Linux x86-64, use Python 3.12+, GNU utilities and SquashFS tools with Zstandard support. From the source folder run `python3 launcher/fetch.py` then `python3 launcher/package.py`. Packaging uses checksum-pinned [Python standalone builds](https://github.com/astral-sh/python-build-standalone), Zig and the [AppImage type 2 runtime](https://github.com/AppImage/type2-runtime). If the continuous runtime release changes, the checksum check stops packaging until the new runtime has been reviewed. The launcher payload excludes game data, translated code, profiles and build outputs.
 
 ## Source and licensing
 
