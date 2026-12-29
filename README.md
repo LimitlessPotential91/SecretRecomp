@@ -136,7 +136,7 @@ Optional gyro mode requires an SDL controller and driver that expose motion sens
 ## Display and diagnostics
 
 - New profiles start at 640 × 480, 4:3, 30 fps, windowed Vulkan, native scale, anti-aliasing off and gyro off. Existing user choices take precedence. Set `WII_RECOMP_RENDERER=opengl` to recover if Vulkan startup fails.
-- Choose Windowed, Fullscreen or Borderless. Video Resolution sets the internal target up to 2880 × 2160 before aspect correction. The window fits the available desktop. The UI adapts to aspect changes by adjusting the projection of 2D elements.
+- Choose Windowed, Fullscreen or Borderless. Video Resolution sets the internal target up to 2880 × 2160 before aspect correction. Aspect Ratio selects the game's 4:3 or 16:9 camera and interface layout, including when a loaded profile uses the other format. The view stays centered with black bars on displays of other shapes.
 - Render Scale offers Native, Quality, Balanced, Performance and Ultra Performance. The reduced-resolution presets disable separate AA and scale the result to the output using the presentation sampler. AMD FSR 3 is unimplemented.
 - At Native scale choose Off, FXAA or TAA. 4× SSAA is available through 960p. 4× MSAA requires OpenGL and hardware support.
 - VSync is between Render Scale and Frame Rate Limiter. It starts off and can be changed while playing. When enabled, the display refresh rate can limit presentation even if the limiter is set to Unlimited.
@@ -173,13 +173,15 @@ Both rendering backends replay the same recorded GX draws. Only the positions an
 | Projected shadows | Move the silhouette in light space and the receiving surface's texture projection at the same fraction of the tick as the scene. Identify the projection from the copied colour texture and its position-generated coordinates. |
 | Soul orbs, billboards and blended particles | Match immediate triangles and quads and move corresponding corners in camera space. Quads can advance to another atlas cell of the same layout. Texture frames, colour and opacity stay discrete. |
 | Batched weather | Match by batch layout and slot. Reject unusually large jumps when drops wrap around the weather volume. |
-| Scenery, models and other connected geometry | Keep the shared transform and skinned vertex paths. Never split a connected strip into independent sprites. |
+| Scenery, models and other connected geometry | Keep pieces that share a camera together when distinct draws agree on the previous view. Track shadow projections per surface. Preserve skinned vertices and connected strips. |
 | Homing reticle | Move matching pieces together. A target switch or missing reticle breaks continuity. |
 | HUD counters, prompts, menus, movies, wipes and full-screen effect passes | Use the current game draw. These include text, control glyphs, cursor highlights and tutorial overlays. |
 
 Missing history, incompatible draws, large jumps and immediate graphics reads can leave an effect at the original rate. Matching is approximate when identical effects cross or a particle slot is reused. Pause, backend changes and leaving the 3D scene discard history.
 
-After building on Linux, run the following from the project folder with the SDL development headers installed. The synthetic test checks joined meshes, repeated models, shadows, sprite ordering, weather, HUD behaviour, cuts and presentation timing, including delayed polls at 144 Hz.
+See the [rendering audit](RENDERING.md) for the Sand Oasis and countdown comparisons, test conditions and remaining platform checks.
+
+After building on Linux, run the following from the project folder with the SDL development headers installed. The synthetic test checks joined meshes, crossing views, repeated models, shadows, sprite ordering, weather, HUD behaviour, cuts and presentation timing, including delayed polls at 144 Hz.
 
 ```sh
 cc -Isrc -I.local/sdk/usr/include -I.local/work/recomp/runtime -O2 tests/motion.c src/motion.c -lm -o .local/checkgeometry

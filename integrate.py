@@ -82,6 +82,10 @@ def patch_title(folder):
     part = folder / "part0014.c"
     put(part, archive_callback(part.read_text(encoding="utf8")))
     audio = " extern void pc_menu_audio(GuestFunction,int); pc_menu_audio(f_800bb7f0,"
+    # Use the title's Display Settings path after profile load and on live
+    # changes. Its UI flag setter leaves the selected aspect in r4.
+    aspect = (" extern void pc_sync_aspect(int,GuestFunction,GuestFunction,GuestFunction);"
+              " pc_sync_aspect({},f_800b816c,f_80180800,f_80084770);")
     # This branch replaces the gesture predicate for the local player only.
     # Keep the original condition for the remaining players.
     part = folder / "part0018.c"
@@ -123,6 +127,9 @@ def patch_title(folder):
          " if (cpu.r[3] && pc_main_blocked(rd32(cpu.r[13]-18608))) cpu.r[3]=0;"),
         ("part0023.c", "void f_800f0f10(void) { POLL();", audio + "1);"),
         ("part0044.c", "cpu.lr = 0x8017f5e0u; f_801795bc();", audio + "0);"),
+        ("part0048.c", "cpu.lr = 0x8019ebd8u; f_80084770();", aspect.format("cpu.r[4]")),
+        ("part0044.c", audio + "0);", aspect.format("-1")),
+        ("part0023.c", audio + "1);", aspect.format("-1")),
         # Run the normal pause transition (including its sound and flame
         # animation) when a PC row move leaves the native row unchanged.
         ("part0023.c", "L_800f144c:;\ncpu.r[3] = (uint32_t)(int8_t)cpu.r[31];\n"
@@ -725,9 +732,6 @@ def runtime(upstream, work, source):
         elif file.name == "gx_transform.c":
             anchor = "  read_projection(values.projection);"
             text = change(text, anchor, anchor + """
-  extern float pc_ui_ratio,pc_ui_offset;
-  values.projection[0][0] *= pc_ui_ratio;
-  values.projection[0][3] = values.projection[0][3]*pc_ui_ratio+pc_ui_offset;
   extern int pc_wanted_aa(void);
   if (!gx.xf[XF_PROJECTION+PROJECTION_ORTHOGRAPHIC] && pc_wanted_aa()==3) {
     float offset=(gx_frame_number()&1 ? .5f : -.5f)*gx_scale_denominator/gx_scale_numerator;
@@ -783,11 +787,6 @@ static void bind_texture(int map) {
       """ + anchor + """
       pc_profile_end(PC_UPLOAD, t);
     }""")
-            anchor = "  if (!same_values) gx_transform_apply(vertex);"
-            text = change(text, anchor, """
-  extern int pc_projection(const Vertex *, int);
-  if (pc_projection(gx_reserved, count)) same_values = 0;
-""" + anchor)
         elif file.name == "gx_shot.c":
             text = change(text, "  vk_picture_sink = 0;", """
   extern void pc_frame(const uint8_t *, int, int);

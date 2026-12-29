@@ -232,40 +232,13 @@ static void draw_labels(const Vertex *v,int primitive,int state,float x,float y,
 }
 
 static int title_drawn, book_drawn, perspective, background, pause_drawn;
-static int pause_index;
+static int pause_index, pause_anchors;
+static float pause_normal, pause_selected;
 static int main_index=-1, main_cursor, mission_row, menu_wide=-1;
 static float main_alpha;
 static _Atomic int gameplay;
 int pc_gameplay(void) { return gameplay; }
 
-// Save files can override IPL.AR. Measure the unmodified help strip before
-// projecting UI into the requested viewport. Never resize EFB copy passes.
-float pc_ui_ratio=1,pc_ui_offset;
-int pc_projection(const Vertex *v,int count) {
-    float ratio=1,offset=0;
-    if (gx.xf[0x1026] && count==4) {
-        int wide=menu_wide<0?startup.option[ASPECT]:menu_wide;
-        if (wide!=pc_wide()) {
-            float z;
-            memcpy(&z,&gx.xf[0x1024],sizeof z);
-            float x,y,r,t;
-            if (fabsf(z)>.0001f && gx_transform_screen(v,&x,&y) &&
-                gx_transform_screen(v+2,&r,&t) && fabsf(x-r)<1.96f) {
-                ratio=wide?4.f/3:.75f;
-                // Anchor corner counters and the pause list to their screen
-                // edge. Centre scaling alone can move the ring icon offscreen.
-                if (perspective>15 && mode!=8) {
-                    if (x<-.35f && r<-.12f) offset=(ratio-1)*.82f;
-                    if (x>.12f && r>.35f) offset=(1-ratio)*.82f;
-                }
-            }
-        }
-    }
-    int changed=ratio!=pc_ui_ratio || offset!=pc_ui_offset;
-    pc_ui_offset=offset;
-    pc_ui_ratio=ratio;
-    return changed;
-}
 void pc_scene_frame(void) {
     gameplay=perspective>15 && !pause_drawn;
     pc_note(pause_drawn?(mode==8?"PC Settings":"Pause"):gameplay?"Gameplay or 3D scene":
@@ -274,6 +247,7 @@ void pc_scene_frame(void) {
     display_row=display_focus=0;
     main_index=-1;
     main_alpha=0;
+    pause_anchors=0;
     pause_drawn=title_drawn=book_drawn=perspective=background=main_cursor=mission_row=0;
 }
 
@@ -324,7 +298,7 @@ int pc_scene_draw(uint64_t hash,Vertex *v,int count,int primitive) {
     if (!gx.xf[0x1026]) { perspective++; return 0; }
     if (count!=4) return 0;
     // The game has already projected the target into the 640x480 view.
-    // Keep that centre fixed even when the HUD switches to edge anchors.
+    // Correct the size around that centre without moving it.
     // The optional glow and the rotating ring are both centred quads.
     if (pc_reticle_texture(hash) && primitive==PRIM_STRIP) {
         static unsigned frame;
@@ -336,10 +310,9 @@ int pc_scene_draw(uint64_t hash,Vertex *v,int count,int primitive) {
             centre=v[3].position[0]; // inner corner of the first quadrant
         frame=now;
         float scale=pc_wide()?.75f:1.f;
-        if (scale!=1 || pc_ui_ratio!=1 || pc_ui_offset!=0) {
+        if (scale!=1) {
             for (int i=0;i<4;i++) {
-                float x=centre+scale*(v[i].position[0]-centre);
-                v[i].position[0]=320+(x-320-320*pc_ui_offset)/pc_ui_ratio;
+                v[i].position[0]=centre+scale*(v[i].position[0]-centre);
             }
         }
         return 0;
@@ -400,12 +373,23 @@ int pc_scene_draw(uint64_t hash,Vertex *v,int count,int primitive) {
                 if (index==3 && base) draw_labels(v,primitive,state,320+(x-320)/scale,y,240,32);
                 return 1;
             }
+            // The title slides the selected label towards the flame. At
+            // least one of Continue and Restart gives the resting column.
+            // Read both columns from this pass, including its aspect and
+            // animation, before drawing Options with the last native row.
+            if (!pause_anchors || index==0) {
+                pause_normal=pause_selected=x;
+                pause_anchors=1;
+            } else {
+                if (index==1) pause_normal=SDL_max(pause_normal,x);
+                pause_selected=SDL_min(pause_selected,x);
+            }
             // Keep native selection IDs for gameplay. Insert Options in
             // the old Status slot and leave Quit on the original baseline.
             if (index==3 && (base || state==7)) {
                 Vertex q[4];
                 memcpy(q,v,sizeof q);
-                move_quad(q,320+((state==7?-1.f:10.f)-320)*scale-x,387-y);
+                move_quad(q,(state==7?pause_selected:pause_normal)-x,387-y);
                 for (int i=0;i<4;i++) {
                     q[i].uv[0][1]+=(196-157)/256.f;
                     q[i].color[0][3]=state==7?(base?1.f:.85f):.27f;
@@ -415,7 +399,7 @@ int pc_scene_draw(uint64_t hash,Vertex *v,int count,int primitive) {
             float dx=0;
             if (state==7 && index>=2) {
                 if (!base) return 1;
-                dx=320-310*scale-x;
+                dx=pause_normal-x;
                 for (int i=0;i<4;i++) v[i].color[0][3]=.27f;
             }
             move_quad(v,dx,index==3?0:-24.5f);

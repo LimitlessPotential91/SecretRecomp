@@ -66,7 +66,7 @@ typedef struct { float xyz[3]; } Position;
 typedef struct {
     Matrix current,projection;
     Position anchor;
-    int row,next,projector;
+    int row,next,projector,group,previous;
 } Pose;
 enum { BUCKETS=8192, POSES=8192, LIMIT=64*1024*1024 };
 enum { PLAYER, CASTER, MESHES, MESH_VERTICES=16384 };
@@ -429,11 +429,75 @@ static void identify(const Vertex *v,int count,int first,int row) {
     p->projector=-1;
     p->current=current;
     p->row=row;
+    p->group=gx_called_list.address?id:0;
+    p->next=block->block.poses;
+    block->block.poses=id;
     p->anchor=transform(&current,v[first].position);
-    if (assign(scene->rigid,past->rigid,id,&scene->head[bucket],past->head[bucket],key,pose_cost)) {
-        p->next=block->block.poses;
-        block->block.poses=id;
-        matched++;
+    matched+=assign(scene->rigid,past->rigid,id,&scene->head[bucket],past->head[bucket],key,pose_cost);
+}
+
+// A stage can send the same camera in many separate matrix uploads. A
+// strip's first vertex may be behind the eye, or closer to a second view
+// of the same list than to its own previous position. Keep the common
+// transform together without sharing the strips' textures or projectors.
+static void shared_transforms(void) {
+    typedef struct {
+        int link,candidate,balance,total,agree,distinct;
+        unsigned key;
+    } Group;
+    static Group groups[POSES];
+    static int head[BUCKETS];
+    memset(head,0,sizeof head);
+    for (int i=1;i<=scene->count;i++) {
+        Pose *p=&scene->pose[i];
+        p->previous=scene->rigid[i].pair;
+        if (!p->group) continue;
+        unsigned hash=2166136261u;
+        for (int j=0;j<12;j++) hash=mix(hash,p->current.m+j);
+        int *bucket=&head[(hash^(hash>>16))&(BUCKETS-1)];
+        int id=*bucket;
+        while (id && memcmp(&p->current,&scene->pose[id].current,sizeof(Matrix))) id=groups[id].link;
+        if (!id) {
+            id=i;
+            groups[id]=(Group){.link=*bucket};
+            *bucket=id;
+        }
+        p->group=id;
+        if (!p->previous) continue;
+        // Find a possible majority among the original one-to-one matches.
+        Group *g=&groups[id];
+        int old=past->pose[p->previous].group;
+        if (!g->balance) g->candidate=old;
+        g->balance+=g->candidate==old?1:-1;
+        g->total++;
+    }
+    for (int i=1;i<=scene->count;i++) {
+        Pose *p=&scene->pose[i];
+        if (!p->group || !p->previous) continue;
+        Group *g=&groups[p->group];
+        if (past->pose[p->previous].group!=g->candidate) continue;
+        if (!g->agree) g->key=scene->rigid[i].key;
+        g->agree++;
+        if (g->key!=scene->rigid[i].key) g->distinct=1;
+    }
+    for (int i=1;i<=scene->count;i++) {
+        Pose *p=&scene->pose[i];
+        if (!p->group) continue;
+        Group *g=&groups[p->group];
+        if (!g->distinct || g->agree*2<=g->total) continue;
+        if (p->previous && past->pose[p->previous].group==g->candidate) continue;
+        p->previous=g->candidate;
+        // The camera alone does not identify a shadow receiver. Reconnect
+        // its projector only if this exact surface is unique in that view.
+        if (p->projector<0) continue;
+        unsigned key=scene->rigid[i].key;
+        int found=0;
+        for (int n=past->head[key&(BUCKETS-1)];n;n=past->rigid[n].link) {
+            if (past->rigid[n].key!=key || past->pose[n].group!=g->candidate) continue;
+            if (found) { found=0; break; }
+            found=n;
+        }
+        scene->rigid[i].pair=found;
     }
 }
 
@@ -687,9 +751,12 @@ static void render(float phase) {
                 memcpy(data,c->data,bytes);
                 for (int n=c->block.poses;n;n=scene->pose[n].next) {
                     Pose *p=&scene->pose[n];
+                    if (!p->previous) continue;
+                    const Matrix *old=&past->pose[p->previous].current;
+                    between(data+p->row*4,old,&p->current,phase);
+                    if (p->projector<0 || !scene->rigid[n].pair) continue;
                     const Pose *prev=&past->pose[scene->rigid[n].pair];
-                    between(data+p->row*4,&prev->current,&p->current,phase);
-                    if (p->projector>=0 && prev->projector>=0) {
+                    if (prev->projector>=0) {
                         const Matrix *a=&prev->projection,*b=&p->projection;
                         // Reject a jump beyond the texture's footprint.
                         if (compatible(a,b,2) && fabsf(a->m[3]-b->m[3])<1 &&
@@ -806,6 +873,7 @@ void pc_finish_frame(const GxRectangle *from) {
     }
     pc_recorder=NULL;
     Command *start=(Command *)commands;
+    shared_transforms();
     for (int i=0;i<MESHES;i++)
         valid[i]=valid[i] && scene->mesh[i].count==past->mesh[i].count &&
                  scene->mesh[i].layout==past->mesh[i].layout;

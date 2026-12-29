@@ -150,6 +150,8 @@ int main(void) {
             "L_800f144c:;\ncpu.r[3] = (uint32_t)(int8_t)cpu.r[31];\n"
             "cpu.r[0] = rd8((cpu.r[30] + 32));\ncpu.r[0] = (uint32_t)(int8_t)cpu.r[0];\n"
             "cpu.cr[0] = cr_compare((int32_t)cpu.r[3], (int32_t)cpu.r[0]); }")
+        profile = self.folder / "part0048.c"
+        profile.write_text("cpu.lr = 0x8019ebd8u; f_80084770();")
         file = self.folder / "part0044.c"
         boot = self.folder / "part0042.c"
         boot.write_text("wr32s((cpu.r[1] + 200), cpu.r[0]);\n"
@@ -183,6 +185,9 @@ int main(void) {
         integrate.patch_title(self.folder)
         for path, body in expected.items():
             self.assertEqual(path.read_text(), body)
+        self.assertEqual(profile.read_text().count("pc_sync_aspect(cpu.r[4],"), 1)
+        for name in ("part0023.c", "part0044.c"):
+            self.assertEqual((self.folder / name).read_text().count("pc_sync_aspect(-1,"), 1)
         self.assertEqual(file.read_text().count("pc_options_row(rd32"), 1)
         self.assertEqual(xp.read_text().count("if (pc_overrides()>>8)"), 1)
         for unit, count in ((22, 3), (23, 7), (29, 2), (32, 1), (33, 2), (64, 1)):

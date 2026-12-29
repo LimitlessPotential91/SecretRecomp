@@ -322,6 +322,27 @@ static _Atomic unsigned queued_sound;
 static _Atomic int pause_move;
 int pc_pause_move(void) { return atomic_exchange(&pause_move,0); }
 
+// The system save can override IPL.AR after boot. Set the live projection
+// and layout together on the guest thread, just as the title's own aspect
+// selector does. Leave the serialized preference and other options alone.
+void pc_sync_aspect(int loaded,GuestFunction display,GuestFunction get_ui,GuestFunction layout) {
+    static int applied=-1;
+    if (loaded>=0) applied=loaded;
+    int wide=pc_wide();
+    if (applied==wide) return;
+    Cpu saved=cpu;
+    cpu.r[1]-=16;
+    wr32s(cpu.r[1],saved.r[1]);
+    cpu.lr=0;
+    cpu.r[4]=wide;
+    display();
+    get_ui();
+    cpu.r[4]=wide;
+    layout();
+    cpu=saved;
+    applied=wide;
+}
+
 void pc_menu_audio(GuestFunction play,int pause) {
     unsigned id=atomic_exchange(&queued_sound,0);
     if (!id) return;

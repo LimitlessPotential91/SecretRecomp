@@ -40,7 +40,7 @@ static void use_state(const GxRenderState *state) { assert(state->depth_write); 
 void pc_read_exposed(void) {}
 
 static const GxRectangle area={0,0,640,480};
-static float matrix[24],samples[4][4],joints[4][4];
+static float matrix[24],samples[4][7],joints[4][7];
 static int draws,intermediates,expected_draws=4;
 static float marks[4][11];
 static void reset(const GxClear *clear) {
@@ -54,7 +54,7 @@ static void constants(int slot,const void *data,size_t n) {
 // A light-space mesh, colour copy, receiver and two unrelated draws.
 // The projection uses a different index from the texture map.
 static char texture[2];
-static float project[4],atlas[4],rain[4][6];
+static float project[4],receiver[4][7],atlas[4],rain[4][6];
 static void bind(int map,GxTexture *t,const GxSampling *sampling) {
     assert(map==2 && t && sampling->magnify_linear);
 }
@@ -76,7 +76,8 @@ static void send(const void *data,int count) {
         draws++;
         return;
     }
-    assert(draws<4 && count==3);
+    assert(draws<7 && count==3);
+    receiver[pc_sample][draws]=matrix[15];
     if (draws==1) project[pc_sample]=matrix[15];
     const Vertex *v=data;
     for (int i=0;i<2;i++) {
@@ -222,7 +223,31 @@ static void begin_effects(void) {
     GxClear clear={.area=area,.color_write=1,.depth_write=1};
     pc_sink()->clear(&clear);
 }
-static void shadows(float x,int other,int expected) {
+
+// Three distinct display lists use the same world-to-view transform.
+// The last one's first point is near the eye, but its second point
+// joins the distant neighbours. The fourth draw uses an unrelated view.
+static void scenery(float x,int split,int expected) {
+    begin_effects();
+    for (int i=0;i<4;i++) {
+        float tx=i==3?x+100:split && i==1?-x:x;
+        float m[12]={1,0,0,tx,0,1,0,0,0,0,1,-100};
+        Vertex v[3]={0};
+        if (i>=2) v[0].position[2]=100;
+        gx.xf[0x1026]=0;
+        gx_called_list.address=100+i;
+        pc_draw_material(0);
+        pc_sink()->constants_send(CONSTANTS_MATRICES,m,sizeof m);
+        pc_sink()->vertices_send(v,3);
+        pc_sink()->draw(PRIM_TRIANGLES,3);
+    }
+    gx_called_list.address=0;
+    pc_finish_frame(&area);
+    assert(intermediates==expected && draws==4);
+    assert(joints[0][2]==x && joints[0][3]==x+100);
+}
+
+static void shadow_pass(float x,int other) {
     begin_effects();
     gx.bp[0x40]=0x17;
     gx_called_list.address=77;
@@ -235,6 +260,42 @@ static void shadows(float x,int other,int expected) {
     gx_last_tev.stage[0]=(TevStage){.reads_texture=1,.texture_on=1,.map=2,.coordinate=1};
     gx.xf[0x1041]=6;
     gx.xf[0x1026]=0;
+}
+
+// Two views of three surfaces. Only the third strip's anchor crosses
+// its counterpart in the other view. All second vertices meet, and
+// each surface has its own position-generated shadow coordinates.
+static void crossing_views(int step) {
+    shadow_pass(0,0);
+    expected_draws=7;
+    for (int side=1;side>=-1;side-=2) {
+        for (int i=0;i<3;i++) {
+            gx_called_list.address=200+i;
+            float m[24]={1,0,side*.25f,side*(4-6*step),0,1,0,0,0,0,1,-100,
+                         1,0,0,side*.25f+(step+i)*.125f,0,1,0,0,0,0,0,1};
+            Vertex v[3]={0};
+            v[0].position[2]=i==2?0:40;
+            v[1].position[2]=40;
+            for (int k=0;k<3;k++) v[k].matrix[VERTEX_MATRIX_COORDINATE+1]=3;
+            pc_sink()->constants_send(CONSTANTS_MATRICES,m,sizeof m);
+            pc_sink()->vertices_send(v,3);
+            pc_sink()->draw(PRIM_TRIANGLES,3);
+        }
+    }
+    gx_used_maps=gx_called_list.address=gx.bp[0x40]=0;
+    pc_finish_frame(&area);
+    assert(intermediates==step*3 && draws==7);
+    for (int i=0;i<=intermediates;i++) {
+        float t=i?i*.25f:step;
+        for (int j=1;j<=6;j++) {
+            int side=j<=3?1:-1;
+            assert(joints[i][j]==side*(14-6*t));
+            assert(receiver[i][j]==side*.25f+(t+(j-1)%3)*.125f);
+        }
+    }
+}
+static void shadows(float x,int other,int expected) {
+    shadow_pass(x,other);
     gx_called_list.address=79;
     float m[24]={1,0,0,-x,0,1,0,0,0,0,1,-30,
                  1,0,0,x/16,0,1,0,0,0,0,0,1};
@@ -399,6 +460,18 @@ int main(void) {
     shadows(900,0,0); // cut
     particles(0,0);
     particles(1,3);
+    scenery(0,0,0);
+    scenery(20,0,3);
+    for (int i=1;i<=3;i++) {
+        assert(joints[i][0]==5*i && joints[i][1]==5*i && joints[i][2]==5*i);
+        assert(joints[i][3]==120); // no support for this camera
+    }
+    scenery(900,0,0); // cut, even though all three matrices agree
+    scenery(10,1,0);
+    scenery(0,0,3);
+    assert(joints[1][2]==0); // two prior cameras disagree
+    crossing_views(0);
+    crossing_views(1);
     // First-use preparation must preserve draw order, including when an
     // immediate read drains the frame before a regular present.
     pc_set_samples(30);
@@ -424,5 +497,5 @@ int main(void) {
         assert(selected[0]==20 && selected[1]==10 && selected[2]==30 && selected[3]==20);
         assert(!pc_defer_shader(&tev,&vertex));
     }
-    puts("Verified distant pivots, instancing, rigid and skinned joints, projected shadows, sprites, weather, HUD, cadence, cuts and menus");
+    puts("Verified shared views, distant pivots, instancing, rigid and skinned joints, projected shadows, sprites, weather, HUD, cadence, cuts and menus");
 }
