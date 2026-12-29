@@ -1,5 +1,6 @@
 """Apply the RSRE8P integration to a private copy of a pinned Wii Recomp."""
 from pathlib import Path
+import hashlib
 import json
 import re
 import shutil
@@ -226,6 +227,102 @@ def swap_state(symbols):
 """ for name in symbols.split())
 
 
+def vulkan_cache(text):
+    # Retain upstream shader generation, hashing, GPU objects and workers.
+    # Replace the three independently updated files with one atomic snapshot.
+    a = text.index("// ---- The cache on disk")
+    b = text.index("static double seconds_now", a)
+    text = text[:a] + text[b:]
+    a = text.index("static void cache_path(")
+    b = text.index("static uint32_t stage_find(", a)
+    text = text[:a] + text[b:]
+    a = text.index("// Each record: the hash")
+    b = text.index("void vk_pipelines_start(", a)
+    text = text[:a] + '#include "vk_cache.h"\n\n' + text[b:]
+    a = text.index("  open_cache();")
+    b = text.index("  VkPipelineCacheCreateInfo", a)
+    text = text[:a] + """  size_t driver_bytes = 0;
+  void *driver_data = open_cache(&driver_bytes);
+""" + text[b:]
+    text = change(text, "    cache.initialDataSize = 0;", """
+    fprintf(stderr, "shader cache: driver rejected the saved data, retrying empty\\n");
+    current_snapshot = 0;
+    dirty = 1;
+    cache.initialDataSize = 0;""")
+    text = change(text, "  free(driver_data);", """  free(driver_data);
+  if (current_snapshot) {
+    pc_progress("current", 1, 1);
+    exit(0);
+  }""")
+    text = change(text, "  shaderc_compile_options_set_target_env(", """
+  if (!compiler || !options) {
+    fprintf(stderr, "shader: could not initialise shaderc\\n");
+    exit(9);
+  }
+  shaderc_compile_options_set_target_env(""")
+    text = change(text, "  if (shaderc_result_get_compilation_status(result)", """
+  if (!result) {
+    fprintf(stderr, "shader: compiler returned no result\\n");
+    exit(9);
+  }
+  if (shaderc_result_get_compilation_status(result)""")
+    a = text.index("  if (stages_file)")
+    b = text.index("  shaderc_result_release(result);", a)
+    text = text[:a] + "  remember(hash, code, code_bytes);\n" + text[b:]
+    a = text.index("    if (pipelines_file)")
+    b = text.index("\n  }", a)
+    text = text[:a] + "    remember(0, &key, sizeof key);" + text[b:]
+    text = change(text, "  __atomic_store_n(&driver_changed, 1, __ATOMIC_RELEASE);", "")
+    text = change(text, "    if (write_down && pipelines_file) fwrite(&keys[i], sizeof keys[i], 1, pipelines_file);",
+                  "    if (write_down) remember(0, &keys[i], sizeof keys[i]);")
+    text = change(text, "  if (write_down && pipelines_file) fflush(pipelines_file);", "")
+
+    # Involve the caller and join only created threads. Single misses do
+    # not need to create a thread or initialise another shader compiler.
+    text = change(text, "  shaderc_compiler_t own = shaderc_compiler_initialize();",
+                  "  shaderc_compiler_t own = unused ? compiler : shaderc_compiler_initialize();\n  if (!own) return NULL;")
+    text = change(text, "  shaderc_compiler_release(own);", "  if (!unused) shaderc_compiler_release(own);")
+    text = change(text, "static int job_count, next_job;", """
+static int job_count, next_job;
+static pthread_mutex_t progress_lock = PTHREAD_MUTEX_INITIALIZER;
+static int completed;
+static void finished_job(const char *phase, int total) {
+  if (!pc_warming) return;
+  pthread_mutex_lock(&progress_lock);
+  pc_progress(phase, ++completed, total);
+  pthread_mutex_unlock(&progress_lock);
+}""")
+    anchor = "    jobs[job].result = compile_text(own, jobs[job].kind, jobs[job].source, jobs[job].bytes);"
+    text = change(text, anchor, anchor + '\n    finished_job("stages", job_count);')
+    text = change(text, "batch_count;) batch_built[i] = build_pipeline(&batch_keys[i]);", """batch_count;) {
+    batch_built[i] = build_pipeline(&batch_keys[i]);
+    finished_job("pipelines", batch_count);
+  }""")
+    for worker, phase, total in (("compile_jobs", "stages", "job_count"), ("build_batch", "pipelines", "wanted")):
+        text = change(text, f"""  for (int i = 0; i < workers; i++) pthread_create(&threads[i], 0, {worker}, 0);
+  for (int i = 0; i < workers; i++) pthread_join(threads[i], 0);""", f"""  completed = 0;
+  if ({total}) pc_progress("{phase}", 0, {total});
+  int started = 0;
+  while (started + 1 < workers && !pthread_create(&threads[started], 0, {worker}, 0)) started++;
+  if (workers) {worker}(&started);
+  for (int i = 0; i < started; i++) pthread_join(threads[i], 0);""")
+    text = change(text, "shaderc_kind = kind == GX_STAGE_VERTEX ?", "shaderc_kind = kind == 2 ? shaderc_compute_shader : kind == GX_STAGE_VERTEX ?")
+    return text + """
+void pc_post_start(void) {
+  extern void pc_create_post(VkShaderModule, VkPipelineCache);
+  static const char source[] =
+#include "post.inc"
+  ;
+  pc_progress("presentation", 0, 1);
+  uint64_t hash = text_hash(2, source, sizeof source - 1);
+  uint32_t stage = stage_find(hash);
+  if (!stage) stage = keep_compiled(hash, compile_text(compiler, 2, source, sizeof source - 1));
+  pc_create_post(stages[stage - 1].module, pipeline_cache);
+  pc_progress("presentation", 1, 1);
+}
+"""
+
+
 def renderer(name, text, source):
     # Only drawing operations are eligible for replay. The GX thread
     # still services CPU requests, resource creation and uploads directly.
@@ -297,6 +394,29 @@ void pc_read_exposed(void) {
       gx_text_add(text, ").");
     }''')
     if name == "gx_shader.c":
+        text = '#include "pc_profile.h"\n' + text
+        anchor = "void gx_shader_prepare(const GxRecipe *recipes, unsigned count) {"
+        text = change(text, anchor, """
+void pc_prepare_programs(const GxRecipe *recipes, unsigned count, GxShader *output) {
+  uint64_t t = output ? pc_profile_start() : 0;""")
+        text = change(text, "  if (gx_backend->pipelines_prepare) gx_backend->pipelines_prepare", """
+  pc_profile_end(PC_SHADER, t);
+  if (output) memcpy(output, programs_made, count * sizeof *output);
+  t = output ? pc_profile_start() : 0;
+  if (gx_backend->pipelines_prepare) gx_backend->pipelines_prepare""")
+        text = change(text, "  free(programs_made);", "  pc_profile_end(PC_PIPELINE, t);\n  free(programs_made);")
+        text += "\n" + anchor + "\n  pc_prepare_programs(recipes, count, NULL);\n}\n"
+        anchor = "  unsigned built_before = built_count;"
+        text = change(text, "  unsigned program = program_for(&key);",
+                      "  unsigned program = cached ? cached : program_for(&key);")
+        text = change(text, anchor, """
+  unsigned cached = find(&programs, &key);
+  if (!bounding_box && !cached && pc_defer_shader(tev, vertex)) {
+    in_use = key;
+    anything_used = 1;
+    return;
+  }
+""" + anchor)
         text = change(text, "  static int anything_used;", "")
         text = change(text, "void gx_shader_use(", "static int anything_used;\nvoid gx_shader_use(")
         text += "void pc_shader_reset(void) { anything_used=0; }\nvoid pc_swap_shaders(void) {" + swap_state(
@@ -328,7 +448,68 @@ static int initialized[2];""")
   started = 1;""")
         text = change(text, "void gx_present(void)", '#include "gx_switch.h"\nvoid gx_present(void)')
         text = change(text, "  gx_copy_frame_shown();", "  gx_copy_frame_shown();\n  pc_reconfigure();")
+    if name in ("gx_vulkan_device.c", "gx_vulkan.c", "gx_vulkan_pipeline.c", "gx_recipes.c"):
+        text = '#include "pc_profile.h"\n' + text
+        for line in text.splitlines():
+            if "vk_check(vkWaitForFences(" in line or "result = vkAllocateMemory(" in line:
+                phase = "PC_FENCE" if "vkWait" in line else "PC_ALLOCATION"
+                text = change(text, line, "  { uint64_t t = pc_profile_start();\n" + line +
+                              f"\n    pc_profile_end({phase}, t); }}")
+    if name == "gx_vulkan_pipeline.c":
+        anchor = "  return keep_compiled(hash, compile_text(compiler, kind, source, bytes));"
+        text = change(text, anchor, """
+  uint64_t t = pc_profile_start();
+  shaderc_compilation_result_t result = compile_text(compiler, kind, source, bytes);
+  pc_profile_end(PC_SHADER, t);
+  return keep_compiled(hash, result);""")
+        anchor = "    slot->pipeline = build_pipeline(&key);"
+        text = change(text, anchor, "    uint64_t t = pc_profile_start();\n" + anchor +
+                      "\n    pc_profile_end(PC_PIPELINE, t);")
+        anchor = "  build_many(keys, count, 1);"
+        text = change(text, anchor, "  gx_stats.new_pipelines += build_many(keys, count, 1);")
+        text = vulkan_cache(text)
+    if name == "gx_recipes.c":
+        text = '#include <errno.h>\n#include "pc_cache.h"\n' + text
+        text = change(text, '  if (getenv("WII_RECOMP_NO_SHADER_CACHE") || !title) return;', """
+  const char *off = getenv("WII_RECOMP_NO_SHADER_CACHE");
+  if ((off && *off && strcmp(off,"0")) || !title) return;""")
+        anchor = "static int keep_all("
+        text = change(text, anchor, '#include "recipes.h"\n' + anchor)
+        text = change(text, "    if (keep(&recipe)", """
+    if (!valid_recipe(&recipe)) {
+      fprintf(stderr, "shader recipes: invalid rendering state, skipping record\\n");
+      if (pc_warming) exit(10);
+      added = -1;
+      continue;
+    }
+    if (keep(&recipe)""")
+        text = change(text, "size > 0 ? malloc((size_t)size) : 0;", "size > 0 && size <= 16384 * (long)sizeof(GxRecipe) + (long)sizeof(RecipeHeader) ? malloc((size_t)size) : 0;")
+        text = change(text, "  file = own >= 0", """
+  if (pc_warming && own < 0 && pc_recipe_id() != 1) {
+    fprintf(stderr, "shader recipes: incomplete or incompatible file\\n");
+    exit(10);
+  }
+  if (!pc_warming) file = own >= 0""")
+        text = change(text, "  if (!recipe_count) return;", '  pc_progress("recipes", 0, recipe_count);\n  if (!recipe_count) return;')
+        text = change(text, "  gx_shader_prepare(recipes, recipe_count);", """
+  // Bound temporary shader source memory for long-lived profiles.
+  for (unsigned at = 0; at < recipe_count;) {
+    unsigned n = recipe_count - at;
+    if (n > 256) n = 256;
+    gx_shader_prepare(recipes + at, n);
+    at += n;
+    pc_progress("recipes", at, recipe_count);
+  }""")
+        anchor = "  fwrite(&recipe, sizeof recipe, 1, file);"
+        text = change(text, anchor, "  uint64_t io = pc_profile_start();\n" + anchor)
+        text = change(text, "  fflush(file);", "  fflush(file); pc_profile_end(PC_CACHE_IO, io);")
     if name == "gx_vulkan_device.c":
+        # The CPU fills the texture upload ring, then a transfer copies
+        # it to the final device-local image. Prefer cached host memory
+        # for this ring only. The existing coherent fallback still applies.
+        usage = "STAGING_RING_BYTES, VK_BUFFER_USAGE_TRANSFER_SRC_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT"
+        text = change(text, f"vk_create_ring({usage})",
+                      f"create_ring({usage}, VK_MEMORY_PROPERTY_HOST_CACHED_BIT)")
         text = change(text, '#include "gx_vulkan.h"', '#include "gx_vulkan.h"\n#include "vk_portability.h"')
         start = text.index("  VkPhysicalDevicePortabilitySubsetFeaturesKHR portability")
         end = text.index("  vk_check(vkCreateDevice(", start)
@@ -348,6 +529,8 @@ static int initialized[2];""")
   pc_submit_lock();
   pc_stage(1,"Vulkan submit");
 """ + anchor + """
+  extern void pc_publish(void);
+  pc_publish();
   pc_unlock();
   pc_stage(1,"Vulkan submission complete");""")
     if name == "gx_vulkan.c":
@@ -365,18 +548,13 @@ static int initialized[2];""")
         anchor = "  if (vk_picture_sink) read_picture_back(frame->draw, from);"
         text = change(text, anchor, """
   extern int pc_shared;
-  extern int pc_copy_gpu(VkCommandBuffer,VkImage,VkRect2D);
-  int pc_slot=-1;
+  extern void pc_copy_gpu(VkCommandBuffer,VkImage,VkRect2D);
   if (pc_shared) {
     efb_color_to_source(frame->draw);
-    pc_slot=pc_copy_gpu(frame->draw,vk.efb_color,clip_to_efb(from));
+    pc_copy_gpu(frame->draw,vk.efb_color,clip_to_efb(from));
     efb_color_to_target(frame->draw);
   }
 """ + anchor)
-        text = change(text, "  if (vk_picture_sink) hand_picture_over(frame);", """
-  extern void pc_publish(int);
-  pc_publish(pc_slot);
-  if (vk_picture_sink) hand_picture_over(frame);""")
         for call in ("read_picture_back(frame->draw, from)", "hand_picture_over(frame)"):
             anchor = "if (vk_picture_sink) " + call + ";"
             text = change(text, anchor, "if (vk_picture_sink && (!pc_sample || vk_picture_sink==pc_frame)) " + call + ";")
@@ -391,6 +569,25 @@ static void create_efb(""")
         text = change(text, "vk_create_instance_and_surface(window);", "if (!vk.instance) vk_create_instance_and_surface(window);")
         text = change(text, "picture_ring = vk_create_ring((VkDeviceSize)EFB_PIXEL_WIDTH * EFB_PIXEL_HEIGHT * BYTES_PER_PIXEL, VK_BUFFER_USAGE_TRANSFER_DST_BIT)",
                       "picture_ring = vk_create_read_ring((VkDeviceSize)EFB_PIXEL_WIDTH * EFB_PIXEL_HEIGHT * BYTES_PER_PIXEL)")
+        # Clear pipelines have no game recipe. Warm their finite set of
+        # write masks even on a first install, using the normal GX stages.
+        text = '#include "pc_cache.h"\n' + text
+        anchor = "  clear_shader = vk_shader_link(vk_stage_compile(GX_STAGE_VERTEX, clear_vertex_source), vk_stage_compile(GX_STAGE_FRAGMENT, clear_fragment_source));"
+        text = change(text, anchor, "")
+        text = change(text, "  vk_create_frames();", anchor + """
+  extern void pc_post_start(void);
+  extern int pc_shared;
+  if (pc_shared || pc_warming) pc_post_start();
+  if (pc_warming) {
+    for (unsigned mask = 1; mask < 8; mask++) {
+      GxRenderState state = {.color_write = mask & 1, .alpha_write = (mask >> 1) & 1,
+                             .depth_test_on = mask >> 2, .depth_write = mask >> 2, .depth_test = GX_TEST_ALWAYS};
+      vk_pipeline_prepare(clear_shader, &state);
+      pc_progress("clears", mask, 7);
+    }
+    return;
+  }
+  vk_create_frames();""")
         text += '\nextern void pc_device_idle(void);\n#include "vk_target.h"\n'
     if name == "gx_gl.c":
         start = text.index("  GLuint color, depth;")
@@ -445,7 +642,10 @@ def runtime(upstream, work, source):
                 text = change(text, "#include <cpuid.h>", "#include <intrin.h>\n#include <cpuid.h>")
             anchor = "int main(int count, char **arguments) {"
             text = change(text, anchor, '#include "pc.h"\n' + anchor + '\n  pc_init(&count, &arguments);')
-            text = change(text, "  gx_choose_scale();", "  gx_choose_scale();\n  pc_scale();")
+            text = change(text, "  gx_choose_scale();", """  gx_choose_scale();
+  pc_scale();
+  if (pc_warming) return pc_warmup();""")
+            text = '#include "pc_cache.h"\n' + text
         elif file.name == "debug.c":
             # Use the existing guest-thread reporters. The observer must
             # never walk stacks or inspect the live IPC queue itself.
@@ -463,10 +663,10 @@ def runtime(upstream, work, source):
             text = change(text, anchor, """  if (!report_next_sound && !lost && (!every || counts.fill_low == UINT32_MAX)) return;
   report_next_sound = 0;""")
             text = change(text, "  if (gap_ms > 20) {", """
-  extern void pc_timing(float,double,double,double,double,double,double);
+  extern void pc_timing(float,double,double,double,double,double,double,double);
   pc_timing(gap_ms,stage_ticks[STAGE_IDLE]/60750.,stage_ticks[STAGE_STREAM]/60750.,
             stage_ticks[STAGE_PRESENT]/60750.,stage_ticks[STAGE_HANDED]/60750.,
-            stage_ticks[STAGE_DISC]/60750.,stage_ticks[STAGE_AUDIO]/60750.);
+            stage_ticks[STAGE_DISC]/60750.,stage_ticks[STAGE_AUDIO]/60750.,longest_idle/60750.);
   if (gap_ms > 42 && frame_log) {""")
         elif file.name == "drive.c":
             anchor = '    open_file = fopen(sources[source], "rb");'
@@ -571,7 +771,18 @@ static void bind_texture(int map) {
             # slot used this frame may replace pixels of a pending draw.
             anchor = "  cache[first].address = address;"
             text = change(text, anchor, "  if (cache[first].checked_frame == frames + 1) pc_flush_frame();\n" + anchor)
-            text = change(text, "    if (texture.rgba) gx_backend", "    if (texture.rgba) pc_uploads++;\n    if (texture.rgba) gx_backend")
+            text = '#include "pc_profile.h"\n' + text
+            anchor = "    DecodedTexture texture = gx_decode_texture(map, &entry->memo);"
+            text = change(text, anchor, "    uint64_t t = pc_profile_start();\n" + anchor +
+                          "\n    pc_profile_end(PC_DECODE, t);")
+            anchor = "gx_backend->texture_upload(entry->texture, texture.width, texture.height, texture.levels, texture.rgba);"
+            text = change(text, "    if (texture.rgba) " + anchor, """
+    if (texture.rgba) {
+      pc_uploads++;
+      t = pc_profile_start();
+      """ + anchor + """
+      pc_profile_end(PC_UPLOAD, t);
+    }""")
             anchor = "  if (!same_values) gx_transform_apply(vertex);"
             text = change(text, anchor, """
   extern int pc_projection(const Vertex *, int);
@@ -591,5 +802,12 @@ static void bind_texture(int map) {
     for file in source.iterdir():
         if file.suffix in {".c", ".h"}:
             put(target / file.name, file.read_text(encoding="utf8"))
+    # Fingerprint the integrated renderer, including generated shader text.
+    digest = hashlib.sha256()
+    for file in sorted(target.iterdir()):
+        if file.name.startswith(("gx_", "vk_")) or file.name in ("gpu.c", "post.inc", "pc_cache.h", "recipes.h"):
+            if file.is_file():
+                digest.update(file.name.encode() + b"\0" + file.read_bytes())
+    put(target / "cache_build.h", f"#define PC_RENDERER_ID 0x{digest.hexdigest()[:16]}ull\n")
     (work / "translate").mkdir(exist_ok=True)
     shutil.copyfile(upstream / "translate/title.def", work / "translate/title.def")

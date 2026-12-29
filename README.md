@@ -52,6 +52,16 @@ Windows setup uses a private MSYS2 installation by default. It downloads a check
 
 Linux setup uses APT, DNF or pacman with PolicyKit approval for missing system packages. Your distribution must provide SDL3 development packages and a compatible toolchain. On Fedora Atomic desktops such as Bazzite it uses DNF, RPM signature checks and cpio to extract development packages privately. This path expects the host compiler support libraries, system headers, graphics and sound runtimes. On unsupported distributions use the manual setup below. The launcher cannot install graphics drivers.
 
+### Optional Vulkan warm-up
+
+After **Build Game**, close the game and select **Warm up Vulkan** on Windows or Linux. Watch the progress for each stage, then select **Play**. You can skip warm-up and play directly. The source equivalent is `python3 builder.py --warmup` or `Builder.bat --warmup`.
+
+On a new installation this prepares the built-in clear and presentation shaders and their pipelines. After you play, it can also prepare effects that the game has recorded locally. This is especially useful after a renderer or driver update. Unknown effects and new combinations of settings can still cause work during gameplay. OpenGL prepares known programs in its own context when you play.
+
+**Cancel warm-up** or close the launcher to stop. The worker leaves saves and settings alone and replaces the cache only after writing a complete snapshot. If it fails, see `.local/warmup.log` in the installation folder. The launcher offers to play once with shader caching disabled. This can increase first-use delays. A Vulkan driver problem may still require switching to OpenGL.
+
+Normal play also saves new shader and pipeline data. Compatible snapshots in `build/shader-cache` are reused automatically. The game, renderer, GPU, driver and Vulkan cache identifier must match. Keep the local shader history under `build/title-data` for rebuilding after changes. An unchanged completed warm-up can return immediately. Vulkan still creates live device objects when you play.
+
 ### Windows source installation
 
 1. Extract `SecretRecomp-source.zip` to a writable directory. Install [MSYS2](https://www.msys2.org/) in `C:\msys64` or set the Windows environment variable `MSYS2_ROOT` to the installation folder. Use a current, fully updated installation. If pacman asks to close the terminal during a system update, reopen the CLANG64 shell and finish the update.
@@ -137,6 +147,8 @@ Optional gyro mode requires an SDL controller and driver that expose motion sens
 - **Debug Menu → Crash and Hang Logging** creates a separate `diagnostic-*.log` in the same folder. Enable it before reproducing the problem. It records faults, frame counts, progression overrides and the steps through goal acceptance, results music, XP, pause and resume. An `Archive DVD callback` entry shows the read result in bytes or a negative error code. Check for private paths before sharing the log. This option works independently of Performance Logging and does not change saving.
 - The watchdog records the display and graphics stages after a second without frames. It flags a possible hang after five seconds without frames or without progress through a monitored automatic transition. It ignores time spent waiting for player input. When the game next polls, the log can also include thread stacks, interrupts, queued replies and audio buffer statistics. Long loads can trigger warnings. The watchdog records recovery and never advances the game itself.
 - See [PROGRESS.md](PROGRESS.md) for known limitations.
+
+See [Vulkan profiling and frametime results](PERFORMANCE.md) for the Windows build measurements under Wine, limitations and instructions for analysing your own performance logs.
 
 ## Experimental Party Mode
 

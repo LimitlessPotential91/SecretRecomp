@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pc.h"
+#include "pc_cache.h"
 #include "cpu.h"
 #include "input.h"
 #include "pad_map.h"
@@ -131,6 +132,7 @@ static int parse_binding(int d, const char *name) {
 }
 
 static void save(void) {
+    if (pc_warming) return;
     FILE *f=fopen("PCSettings.tmp","wb");
     save_failed=1;
     if (!f) return;
@@ -217,6 +219,7 @@ static void load(void) {
 }
 void pc_init(int *argc, char ***argv) {
     static char *args[3];
+    if (*argc==2 && !strcmp((*argv)[1],"--warmup")) { pc_warming=1; *argc=1; }
     if (*argc == 1) {
         const char *base = SDL_GetBasePath();
         if (!base || chdir(base)) { fprintf(stderr,"Cannot find game directory\n"); exit(1); }
@@ -231,7 +234,7 @@ void pc_init(int *argc, char ***argv) {
         *argc=2;
     }
     load();
-    pc_diagnostics(config.option[CRASH_LOG]);
+    if (!pc_warming) pc_diagnostics(config.option[CRASH_LOG]);
     const char *forced=getenv("WII_RECOMP_RENDERER");
     if (forced) config.option[RENDERER]=!strcmp(forced,"opengl");
     startup=config;

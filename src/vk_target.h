@@ -27,7 +27,7 @@ void pc_vk_resize(void) {
 // Capture each extra exposure in the same command buffer as the game
 // image. One submission and one publication per tick even with VSync.
 void pc_vk_sample(const GxRectangle *from) {
-    extern int pc_copy_gpu(VkCommandBuffer,VkImage,VkRect2D);
+    extern void pc_copy_gpu(VkCommandBuffer,VkImage,VkRect2D);
     flush_run();
     record_reads();
     give_up_layer();

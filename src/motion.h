@@ -19,3 +19,6 @@ void pc_finish_frame(const GxRectangle *from);
 void pc_vk_sample(const GxRectangle *from);
 int pc_gpu_samples(void);
 void pc_shader_reset(void);
+
+int pc_defer_shader(const TevKey *tev, const VertexKey *vertex);
+void pc_prepare_programs(const GxRecipe *recipes, unsigned count, GxShader *programs);

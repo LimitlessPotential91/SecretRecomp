@@ -50,7 +50,7 @@ int pc_wanted_aa(void);
 void pc_diagnostics(int enable);
 void pc_heartbeat(int guest);
 void pc_stage(int guest,const char *stage);
-void pc_stats(void);
+void pc_stats(int fresh, uint64_t late_ns);
 void pc_stats_close(void);
 void pc_book(void);
 void pc_scene_frame(void);

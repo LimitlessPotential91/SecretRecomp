@@ -5,6 +5,7 @@
 // No guest code, collision, input or sound is run a second time.
 #include "motion.h"
 #include "pc.h"
+#include "pc_profile.h"
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -119,9 +120,18 @@ static size_t size_of(size_t bytes) { return (sizeof(Command)+bytes+7)&~(size_t)
 static Command *append(int type,int index,size_t extra) {
     size_t length=size_of(extra);
     if (used+length>capacity) {
-        size_t n=capacity?capacity*2:1024*1024;
-        while (n<used+length) n*=2;
-        void *p=n<=LIMIT?realloc(commands,n):NULL;
+        // Reserve the existing command budget on first use. Growing it in
+        // the middle of a scene can copy the entire recorded frame. Keep
+        // the incremental path if a full reservation is unavailable.
+        uint64_t t=pc_profile_start();
+        size_t n=LIMIT;
+        void *p=!capacity && length<=LIMIT?malloc(n):NULL;
+        if (!p) {
+            n=capacity?capacity*2:1024*1024;
+            while (n<used+length) n*=2;
+            if (n<=LIMIT) p=realloc(commands,n);
+        }
+        pc_profile_end(PC_GROW,t);
         if (!p) { pc_flush_frame(); return NULL; }
         commands=p;
         capacity=n;
@@ -500,7 +510,42 @@ static void between(float *out,const Matrix *a,const Matrix *b,float t) {
     for (int i=0;i<12;i++) out[i]=a->m[i]+t*(b->m[i]-a->m[i]);
 }
 
-static void shader(GxShader s) { if (!append(SHADER,s,0)) gx_backend->shader_use(s); }
+// A previously unseen scene can ask for dozens of programs in one frame.
+// Collect misses alongside the decoded draws, then use GX's startup workers
+// before replay. Only copied keys cross the boundary. A negative SHADER
+// index names a pending program and is never sent to the backend.
+enum { BATCH_LIMIT=128 };
+static GxRecipe misses[BATCH_LIMIT];
+static GxShader prepared[BATCH_LIMIT];
+static unsigned miss_count;
+static int pending_state, native_batch, drained;
+static const GxBackend recorder;
+int pc_defer_shader(const TevKey *tev,const VertexKey *vertex) {
+    if (drained || gx_backend!=&gx_backend_vulkan) return 0;
+    if (!pc_recorder) {
+        // Begin native-only recording on a 3D miss. Don't create history
+        // or add a sample when interpolation wasn't already active.
+        if (gx.xf[0x1026]) return 0;
+        native_batch=1;
+        pc_recorder=&recorder;
+    }
+    unsigned i=0;
+    while (i<miss_count && (memcmp(tev,&misses[i].tev,sizeof *tev) ||
+           memcmp(vertex,&misses[i].vertex,sizeof *vertex))) i++;
+    if (i==BATCH_LIMIT) { pc_flush_frame(); return 0; }
+    if (!append(SHADER,-1-(int)i,0)) return 0;
+    if (i==miss_count) {
+        misses[i]=(GxRecipe){.tev=*tev,.vertex=*vertex};
+        miss_count++;
+    }
+    pending_state=(int)i+1;
+    return 1;
+}
+
+static void shader(GxShader s) {
+    pending_state=0;
+    if (!append(SHADER,s,0)) gx_backend->shader_use(s);
+}
 static void constant(int block,const void *data,size_t bytes) {
     size_t start=used;
     Command *c=append(CONSTANT,block,bytes);
@@ -511,6 +556,10 @@ static void constant(int block,const void *data,size_t bytes) {
     if (block==CONSTANTS_MATRICES) { matrix_at=start; tracked=view_rows=sprite_rows=0; }
 }
 static void state(const GxRenderState *s) {
+    if (pending_state) {
+        misses[pending_state-1].state=*s;
+        pending_state=0;
+    }
     Command *c=append(STATE,0,0);
     if (c) c->state=*s; else gx_backend->render_state(s);
 }
@@ -532,6 +581,7 @@ static void bind(int map,GxTexture *texture,const GxSampling *sampling) {
 }
 static void send(const void *v,int count) { (void)count; vertices=v; }
 static void draw(int primitive,int count) {
+    pending_state=0;
     size_t bytes=(size_t)count*sizeof(Vertex);
     Command *c=append(DRAW,primitive,bytes);
     if (!c) {
@@ -545,6 +595,7 @@ static void draw(int primitive,int count) {
     memcpy(c->data,vertices,bytes);
     c->draw.start=c->draw.skin=-1;
     c->draw.sprite=0;
+    if (native_batch) return;
     if (gx.xf[0x1026]) {
         if (count==4 && primitive==PRIM_STRIP && pc_reticle_texture(material))
             c->draw.sprite=target_draw(vertices);
@@ -615,6 +666,10 @@ static const GxBackend recorder={
 };
 
 static void render(float phase) {
+    if (miss_count) {
+        pc_prepare_programs(misses,miss_count,prepared);
+        miss_count=pending_state=0;
+    }
     Vertex *original=gx_reserved;
     unsigned maps=gx_used_maps;
     int unchanged=gx_draw_unchanged;
@@ -624,7 +679,7 @@ static void render(float phase) {
         Command *c=(Command *)(commands+at);
         size_t bytes=0;
         switch (c->type) {
-        case SHADER: gx_backend->shader_use(c->index); break;
+        case SHADER: gx_backend->shader_use(c->index<0?prepared[-1-c->index]:(unsigned)c->index); break;
         case CONSTANT:
             bytes=c->block.bytes;
             if (phase && c->block.poses) {
@@ -708,11 +763,14 @@ void pc_flush_frame(void) {
     if (!pc_recorder) return;
     pc_recorder=NULL;
     render(0);
+    native_batch=0;
+    drained=1;
     used=0;
     forget_history();
 }
 void pc_start_frame(void) {
     static const GxBackend *backend;
+    drained=0;
     recording=pc_samples();
     if (!recording || !pc_gameplay() || backend!=gx_backend) {
         backend=gx_backend;
@@ -740,6 +798,12 @@ void pc_start_frame(void) {
 }
 void pc_finish_frame(const GxRectangle *from) {
     if (!pc_recorder) return;
+    if (native_batch) {
+        pc_flush_frame();
+        extern void pc_read_exposed(void);
+        pc_read_exposed();
+        return;
+    }
     pc_recorder=NULL;
     Command *start=(Command *)commands;
     for (int i=0;i<MESHES;i++)

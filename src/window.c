@@ -234,7 +234,9 @@ static void consume(void) {
 // Nudge the next deadline toward the middle of the arrival interval. Never
 // sleep waiting for a producer while holding SDL's shared Vulkan queue.
 static int64_t trim;
+static int fresh;
 void pc_presented(int index,uint64_t arrival,uint64_t now) {
+    fresh=1;
     if (!index) return;
     pc_generated();
     int fps=pc_fps();
@@ -253,7 +255,8 @@ static SDL_Texture *cpu_view(uint64_t now) {
     return latest;
 }
 
-static void draw(uint64_t now) {
+static void draw(uint64_t now,uint64_t late_ns) {
+    fresh=0;
     int w, h;
     SDL_GetRenderOutputSize(canvas, &w, &h);
     float aspect = config.option[ASPECT] ? 16.f/9 : 4.f/3;
@@ -266,7 +269,7 @@ static void draw(uint64_t now) {
         SDL_SetTextureBlendMode(image,SDL_BLENDMODE_NONE);
         SDL_RenderTexture(canvas,image,NULL,&view);
     }
-    pc_stats();
+    pc_stats(fresh,late_ns);
     pc_stage(0,"present");
     SDL_RenderPresent(canvas);
     pc_stage(0,"frame pacing");
@@ -296,10 +299,11 @@ void window_run(void) {
             // drifting in phase and hiding queue contention.
             if (pc_shared==2 && config.option[VSYNC] && fps==60 &&
                 getenv("SECRET_RECOMP_BENCH_BLOCKING")) interval=0;
+            uint64_t late=interval && due ? now-due : 0;
             due = due + interval > now ? due + interval : now + interval;
             pc_stage(0,"render");
             trim=0;
-            draw(now);
+            draw(now,late);
             due=(uint64_t)((int64_t)due+trim);
             frames++;
             if (now - stats >= 1000000000ull) {

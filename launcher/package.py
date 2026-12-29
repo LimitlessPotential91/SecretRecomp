@@ -9,7 +9,7 @@ import tempfile
 root = Path(__file__).resolve().parents[1]
 cache = root / ".local/pkg"
 out = root / "SecretRecompLauncher"
-files = [root / n for n in ("builder.py", "integrate.py", "dependencies.py", "LICENSE", "README.md")]
+files = [root / n for n in ("builder.py", "integrate.py", "dependencies.py", "LICENSE", "README.md", "PERFORMANCE.md")]
 files += [p for p in sorted((root / "src").iterdir()) if p.suffix in (".c", ".h", ".comp")]
 os.environ.update(ZIG_GLOBAL_CACHE_DIR=str(cache / "zigglobal"), ZIG_LOCAL_CACHE_DIR=str(cache / "zigcache"))
 stub = cache / "launcher.exe"

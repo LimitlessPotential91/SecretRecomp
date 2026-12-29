@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "pc.h"
+#include "pc_profile.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <stdatomic.h>
@@ -17,6 +18,18 @@ static FILE *logfile;
 static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static _Atomic int running;
 static _Atomic unsigned game_frames;
+static _Atomic uint64_t phase_ns[PC_PHASES];
+uint64_t pc_profile_start(void) { return running ? SDL_GetTicksNS() : 0; }
+void pc_profile_end(int phase, uint64_t start) {
+    if (start) atomic_fetch_add(&phase_ns[phase],SDL_GetTicksNS()-start);
+}
+
+// Include each presentation interval once. The last display time alone
+// undersamples high refresh rates and can hide repeated pictures.
+static struct { double span; int fresh; } display[256];
+static unsigned display_count;
+static double max_late;
+
 static unsigned draws, vertices, uploads, copies, shaders, pipelines, readbacks;
 // The game thread records every GX submit, including partial batches.
 // Report queue contention separately from the full present/replay time.
@@ -116,7 +129,8 @@ static void start_log(void) {
     logfile=fopen(path,"wbx");
     if (!logfile) { perror(path); return; }
     fprintf(stderr,"Performance log %s\n",path);
-    fputs("elapsed_ms,game_frame,scene,event,disc_file,game_ms,idle_ms,stream_ms,present_ms,graphics_wait_ms,disc_ms,audio_ms,draws,vertices,uploads,backend,scale,display_fps,game_fps,cpu_pct,gpu_pct,rss_mib,copies,compiled_shaders,compiled_pipelines,waited_reads,interpolated_fps,last_display_ms,worst_display_ms,sound_requests,gx_submits,queue_wait_ms\n",logfile);
+    fputs("elapsed_ms,game_frame,scene,event,disc_file,game_ms,idle_ms,stream_ms,present_ms,graphics_wait_ms,disc_ms,audio_ms,draws,vertices,uploads,backend,scale,display_fps,game_fps,cpu_pct,gpu_pct,rss_mib,copies,compiled_shaders,compiled_pipelines,waited_reads,interpolated_fps,last_display_ms,worst_display_ms,sound_requests,gx_submits,queue_wait_ms,shader_ms,pipeline_ms,cache_write_ms,vk_alloc_ms,fence_ms,texture_decode_ms,texture_upload_ms,recorder_grow_ms,longest_idle_ms,limiter_late_ms,display_intervals_ms,display_samples_lost\n",logfile);
+    display_count=0; max_late=0; last_draw=0;
     origin=SDL_GetTicks();
     failed=0;
     running=1;
@@ -155,7 +169,7 @@ void pc_graphics(unsigned n,unsigned v,unsigned u,unsigned c,unsigned s,unsigned
     pthread_mutex_unlock(&lock);
 }
 
-void pc_timing(float gap,double idle,double stream,double present,double wait,double disc,double audio) {
+void pc_timing(float gap,double idle,double stream,double present,double wait,double disc,double audio,double longest_idle) {
     pc_heartbeat(1);
     unsigned frame=++game_frames;
     unsigned batches=submits;
@@ -170,14 +184,21 @@ void pc_timing(float gap,double idle,double stream,double present,double wait,do
             wait,disc,audio,draws,vertices,uploads,pc_wanted_backend()?"OpenGL":"Vulkan",
             pc_wanted_scale()/8.,present_fps,logic_fps,cpu);
         if (gpu>=0) fprintf(logfile,"%d",gpu);
-        fprintf(logfile,",%.1f,%u,%u,%u,%u,%.1f,%.3f,%.3f,%s,%u,%.3f\n",ram,copies,shaders,pipelines,readbacks,generation_fps,host_ms,max_host_ms,effects,batches,queue_ms);
+        fprintf(logfile,",%.1f,%u,%u,%u,%u,%.1f,%.3f,%.3f,%s,%u,%.3f",ram,copies,shaders,pipelines,readbacks,generation_fps,host_ms,max_host_ms,effects,batches,queue_ms);
+        for (int i=0;i<PC_PHASES;i++) fprintf(logfile,",%.3f",atomic_exchange(&phase_ns[i],0)/1e6);
+        fprintf(logfile,",%.3f,%.3f,",longest_idle,max_late);
+        unsigned kept=SDL_min(display_count,SDL_arraysize(display));
+        for (unsigned i=0;i<kept;i++)
+            fprintf(logfile,"%s%.3f%s",i?" ":"",display[i].span,display[i].fresh?"":"r");
+        fprintf(logfile,",%u\n",display_count-kept);
+        display_count=0; max_late=0;
         event[0]=resource[0]=effects[0]=0;
         if (frame%30==0) fflush(logfile);
     }
     pthread_mutex_unlock(&lock);
 }
 
-void pc_stats(void) {
+void pc_stats(int fresh,uint64_t late_ns) {
     pc_heartbeat(0);
     static uint64_t then;
     static double seconds;
@@ -194,6 +215,14 @@ void pc_stats(void) {
     if (running) {
         pthread_mutex_lock(&lock);
         host_ms=span;
+        max_late=SDL_max(max_late,late_ns/1e6);
+        if (span>0) {
+            if (display_count<SDL_arraysize(display)) {
+                display[display_count].span=span;
+                display[display_count].fresh=fresh;
+            }
+            display_count++;
+        }
         pthread_mutex_unlock(&lock);
     }
     if (!then) { generated=0; worst=0; then=now; seconds=process_seconds(); previous=game_frames; frames=0; }

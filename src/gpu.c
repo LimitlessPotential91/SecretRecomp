@@ -9,7 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <shaderc/shaderc.h>
+#include "pc_cache.h"
 
 int pc_shared;
 // SDL may block in RenderPresent for an entire refresh. An ordinary
@@ -128,23 +128,7 @@ static void allocate(Image *i,int w,int h,int target) {
     SDL_SetTextureBlendMode(i->texture,SDL_BLENDMODE_NONE);
 }
 
-static void setup(void) {
-    static const char *source=
-#include "post.inc"
-    ;
-    shaderc_compiler_t compiler=shaderc_compiler_initialize();
-    shaderc_compilation_result_t code=shaderc_compile_into_spv(compiler,source,strlen(source),
-        shaderc_compute_shader,"presentation","main",NULL);
-    if (shaderc_result_get_compilation_status(code)!=shaderc_compilation_status_success) {
-        fprintf(stderr,"Presentation shader: %s\n",shaderc_result_get_error_message(code));
-        abort();
-    }
-    VkShaderModule shader;
-    VkShaderModuleCreateInfo ci={.sType=VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO,
-        .codeSize=shaderc_result_get_length(code),.pCode=(const uint32_t *)shaderc_result_get_bytes(code)};
-    vk_check(vkCreateShaderModule(vk.device,&ci,NULL,&shader),"post shader");
-    shaderc_result_release(code);
-    shaderc_compiler_release(compiler);
+void pc_create_post(VkShaderModule shader,VkPipelineCache cache) {
     VkDescriptorSetLayoutBinding bindings[3];
     for (int i=0;i<3;i++) bindings[i]=(VkDescriptorSetLayoutBinding){i,i<2?VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER:
         VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,1,VK_SHADER_STAGE_COMPUTE_BIT,NULL};
@@ -158,8 +142,8 @@ static void setup(void) {
     vk_check(vkCreatePipelineLayout(vk.device,&li,NULL,&layout),"post layout");
     VkComputePipelineCreateInfo pi={.sType=VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,.layout=layout,
         .stage={.sType=VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO,.stage=VK_SHADER_STAGE_COMPUTE_BIT,.module=shader,.pName="main"}};
-    vk_check(vkCreateComputePipelines(vk.device,VK_NULL_HANDLE,1,&pi,NULL,&pipeline),"post pipeline");
-    vkDestroyShaderModule(vk.device,shader,NULL);
+    vk_check(vkCreateComputePipelines(vk.device,cache,1,&pi,NULL,&pipeline),"post pipeline");
+    if (pc_warming) return;
     VkDescriptorPoolSize sizes[]={{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,6},{VK_DESCRIPTOR_TYPE_STORAGE_IMAGE,3}};
     VkDescriptorPoolCreateInfo dpi={.sType=VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,.maxSets=3,.poolSizeCount=2,.pPoolSizes=sizes};
     VkDescriptorPool descriptors;
@@ -191,7 +175,6 @@ static void resize(void) {
     allocate(&output,width,height,1);
     head=-1;
     arrival=available=building=count=0;
-    if (!pipeline) setup();
 }
 
 int pc_gpu_samples(void) {
@@ -203,20 +186,23 @@ int pc_gpu_samples(void) {
 
 // Called between ending the GX render pass and submitting its command buffer.
 // Publication happens only after submission, using the same queue as SDL.
-int pc_copy_gpu(VkCommandBuffer cmd,VkImage src,VkRect2D area) {
+// Only the GX thread owns this slot. The submit that contains the final
+// copy publishes it before handing the shared queue back to SDL.
+static int pending_slot=-1;
+void pc_copy_gpu(VkCommandBuffer cmd,VkImage src,VkRect2D area) {
     pthread_mutex_lock(&images);
     int w=area.extent.width,h=area.extent.height;
     if (!w || !h || width!=w || height!=h) {
         request_w=w; request_h=h;
         pthread_mutex_unlock(&images);
-        return -1;
+        return;
     }
     int slot=(head+1)%3;
     Image *target=raw+slot;
     if (pc_sample) {
         if (pc_sample>available) {
             pthread_mutex_unlock(&images);
-            return -1;
+            return;
         }
         target=&extra[!bank][pc_sample-1];
         building=pc_sample;
@@ -227,9 +213,11 @@ int pc_copy_gpu(VkCommandBuffer cmd,VkImage src,VkRect2D area) {
     vkCmdCopyImage(cmd,src,VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,target->image,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,1,&copy);
     transition(cmd,target,VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
     pthread_mutex_unlock(&images);
-    return slot;
+    if (!pc_sample) pending_slot=slot;
 }
-void pc_publish(int slot) {
+void pc_publish(void) {
+    int slot=pending_slot;
+    pending_slot=-1;
     if (slot<0) return;
     pthread_mutex_lock(&images);
     uint64_t now=SDL_GetTicksNS();

@@ -49,6 +49,10 @@ with tempfile.TemporaryDirectory(dir=root / ".local") as folder:
                 raise RuntimeError("Incorrect pad migration")
             if ini["KeyboardMouse"]["Jump"] != "Space":
                 raise RuntimeError("Keyboard binding did not migrate")
+            # Stop the writer first. A full stdio buffer can flush in the
+            # middle of a CSV row even between the periodic frame flushes.
+            proc.terminate()
+            proc.wait(timeout=8)
             report = next((work / ".config/SecretRecomp").glob("performance-*.csv"))
             with report.open() as infile:
                 frames = list(csv.DictReader(infile))
@@ -58,6 +62,11 @@ with tempfile.TemporaryDirectory(dir=root / ".local") as folder:
                 raise RuntimeError("No Vulkan game submissions recorded")
             if any(float(r["queue_wait_ms"]) < 0 or None in r for r in frames):
                 raise RuntimeError("Invalid queue timing or unexpected CSV columns")
+            if not any(r["display_intervals_ms"] for r in frames) or any(
+                    float(r[key]) < 0 for r in frames for key in
+                    ("shader_ms", "pipeline_ms", "vk_alloc_ms", "texture_decode_ms", "texture_upload_ms",
+                     "cache_write_ms", "recorder_grow_ms", "limiter_late_ms", "longest_idle_ms", "fence_ms")):
+                raise RuntimeError("Missing interval data or invalid profiling counters")
             if not any(r["disc_file"].endswith(".sfd") and float(r["elapsed_ms"])<3000 for r in frames):
                 raise RuntimeError("Publisher movie did not start after skipping the strap")
             print("Native startup, config migration, logging, controller and rendered frame verified")

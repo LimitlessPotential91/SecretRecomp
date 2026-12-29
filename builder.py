@@ -264,6 +264,85 @@ def build(image, log=print, auto=False):
     compile_game(log)
 
 
+class Warmup:
+    """Own only the dedicated pre-launch process, never a running game."""
+
+    phases = {"device": "Checking the Vulkan device", "presentation": "Preparing the display shader",
+              "clears": "Preparing clear pipelines", "recipes": "Checking local shader recipes",
+              "stages": "Compiling shader stages", "pipelines": "Creating graphics pipelines",
+              "saving": "Saving the Vulkan cache"}
+
+    def __init__(self):
+        self.cancelled = threading.Event()
+        self.process = None
+
+    def cancel(self):
+        self.cancelled.set()
+        proc = self.process
+        if proc is not None and proc.poll() is None:
+            # This mode starts no emulation and only publishes by atomic
+            # rename. Cancellation cannot interrupt a save or settings write.
+            proc.terminate()
+
+    def run(self, report):
+        if self.cancelled.is_set():
+            return None
+        program = OUT / PROGRAM
+        if not program.is_file() or not (OUT / TITLE).is_file() or b"SR-WARM " not in program.read_bytes():
+            raise RuntimeError("Build Game with the updated launcher before warming shaders.")
+        check_game(DISC)
+        LOCAL.mkdir(parents=True, exist_ok=True)
+        result = None
+        recipes = 0
+        details = []
+        with (LOCAL / "warmup.log").open("w", encoding="utf8") as log:
+            with subprocess.Popen([program, "--warmup"], cwd=OUT, env=environment(),
+                                  stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                  text=True, errors="replace",
+                                  creationflags=subprocess.CREATE_NO_WINDOW if WINDOWS else 0) as proc:
+                self.process = proc
+                if self.cancelled.is_set():
+                    self.cancel()
+                try:
+                    for line in proc.stdout:
+                        log.write(line)
+                        match = re.fullmatch(r"SR-WARM (\w+) (\d+) (\d+)", line.strip())
+                        if not match:
+                            details = details[-4:] + [line]
+                            continue
+                        phase, done, total = match.groups()
+                        done, total = int(done), int(total)
+                        if phase == "current":
+                            result = "The Vulkan cache is up to date. New effects may still compile during play."
+                        elif phase == "ready":
+                            result = f"Ready with {done} shader stages and {total} pipelines. "
+                            result += (f"Checked {recipes} local recipes." if recipes else
+                                       "No local recipes yet. Play to discover more effects.")
+                        elif phase in self.phases:
+                            if phase == "recipes":
+                                recipes = total
+                            label = self.phases[phase]
+                            if total > 1:
+                                label += f"  ({done}/{total})"
+                            report(label, done, total)
+                except BaseException:
+                    # The parent alone may receive Ctrl+C. Stop the worker
+                    # before Popen.__exit__ waits for it, also on log errors.
+                    self.cancel()
+                    raise
+                finally:
+                    self.process = None
+                    if self.cancelled.is_set() and proc.poll() is None:
+                        proc.kill()
+                code = proc.wait()
+        if self.cancelled.is_set():
+            return None
+        if code or result is None:
+            raise RuntimeError(f"Vulkan warm-up stopped (exit {code}).\n{''.join(details)[-800:]}"
+                               f"\nSee {LOCAL / 'warmup.log'}")
+        return result
+
+
 def gui():
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
@@ -288,61 +367,123 @@ def gui():
         if p:
             path.set(p)
     ttk.Button(body, text="Browse", command=choose).grid(row=2, column=1, padx=(10, 0))
+    ttk.Label(body, wraplength=535, text=(
+        "Optional Vulkan warm-up prepares built-in shaders and pipelines seen during earlier play. "
+        "New effects can still compile in game. OpenGL prepares its programs during Play."
+    )).grid(row=3, columnspan=2, sticky="w", pady=(14, 0))
     status = tk.StringVar(value="Build Game installs missing tools and may request system approval. Your game data stays local.")
-    ttk.Label(body, textvariable=status, wraplength=535, width=60).grid(columnspan=2, sticky="w", pady=14)
+    ttk.Label(body, textvariable=status, wraplength=535, width=60).grid(row=4, columnspan=2, sticky="w", pady=14)
     progress = ttk.Progressbar(body, mode="indeterminate")
-    progress.grid(columnspan=2, sticky="ew", pady=(0, 18))
+    progress.grid(row=5, columnspan=2, sticky="ew", pady=(0, 18))
     events = queue.Queue()
+    job = None
+    game = None
+    closing = False
 
-    def worker(image):
+    def worker(image, warmup):
         try:
-            build(image, events.put, auto=True)
-            events.put(True)
+            if warmup:
+                result = warmup.run(lambda *step: events.put(("progress", step)))
+            else:
+                build(image, lambda line: events.put(("status", line)), auto=True)
+                result = "Build complete. Select Play to launch the game."
+            events.put(("done", result))
         except Exception as exc:
-            events.put(exc)
+            events.put(("error", exc))
 
-    def start():
-        if not path.get():
+    def controls(busy=False):
+        installed = (OUT / PROGRAM).is_file() and (OUT / TITLE).is_file()
+        ready = installed and not busy
+        go.config(state="disabled" if busy else "normal")
+        play.config(state="normal" if ready else "disabled")
+        warm.config(state="normal" if ready or job else "disabled",
+                    text="Cancel warm-up" if job else "Warm up Vulkan")
+
+    def start(warming=False):
+        nonlocal job
+        if job:
+            job.cancel()
+            warm.config(state="disabled")
+            status.set("Cancelling warm-up…")
+            return
+        if game is not None and game.poll() is None:
+            status.set("Close the running game before rebuilding or warming the cache.")
+            return
+        if warming:
+            job = Warmup()
+        elif not path.get():
             choose()
             if not path.get():
                 return
-        status.set("Preparing build…")
-        go.config(state="disabled")
-        play.config(state="disabled")
+        status.set("Checking your game and Vulkan driver…" if job else "Preparing build…")
+        controls(True)
+        progress.config(mode="indeterminate")
         progress.start()
-        threading.Thread(target=worker, args=(Path(path.get()),), daemon=True).start()
+        threading.Thread(target=worker, args=(Path(path.get()), job), daemon=not warming).start()
 
-    def update():
-        while not events.empty():
-            event = events.get()
-            if isinstance(event, str):
-                status.set(event)
-                continue
-            progress.stop()
-            go.config(state="normal")
-            if event is True:
-                play.config(state="normal")
-                status.set("Build complete. Select Play to launch the game.")
-            else:
-                if (OUT / PROGRAM).exists() and (OUT / TITLE).exists():
-                    play.config(state="normal")
-                status.set("Build stopped")
-                messagebox.showerror("Build stopped", f"{event}\n\nBuild log: {LOCAL / 'build.log'}")
-        win.after(100, update)
-
-    go = ttk.Button(body, text="Build Game", command=start)
-    go.grid(row=5, column=0, sticky="w")
-    def launch():
+    def launch(uncached=False):
+        nonlocal game
         try:
-            subprocess.Popen([OUT / PROGRAM], cwd=OUT, env=environment())
+            env = environment()
+            if uncached:
+                env["WII_RECOMP_NO_SHADER_CACHE"] = "1"
+            game = subprocess.Popen([OUT / PROGRAM], cwd=OUT, env=env)
         except OSError as exc:
             messagebox.showerror("Launch failed", f"Cannot start {OUT / PROGRAM}: {exc}")
+
+    def close():
+        nonlocal closing
+        if job:
+            closing = True
+            job.cancel()
+        else:
+            win.destroy()
+
+    def update():
+        nonlocal job
+        while not events.empty():
+            kind, value = events.get_nowait()
+            if kind == "status":
+                status.set(value)
+                continue
+            if kind == "progress":
+                if job and not job.cancelled.is_set():
+                    label, done, total = value
+                    status.set(label)
+                    progress.stop()
+                    progress.config(mode="determinate", maximum=max(total, 1), value=done)
+                continue
+            was_warming = bool(job)
+            job = None
+            if closing:
+                win.destroy()
+                return
+            progress.stop()
+            progress.config(value=0)
+            controls()
+            if kind == "done":
+                status.set(value or "Warm-up cancelled. You can still play.")
+            elif was_warming:
+                status.set("Warm-up failed. Play is still available.")
+                if messagebox.askyesno("Warm-up failed", f"{value}\n\nPlay once with shader caching disabled?"):
+                    launch(uncached=True)
+            else:
+                status.set("Build stopped")
+                messagebox.showerror("Build stopped", f"{value}\n\nBuild log: {LOCAL / 'build.log'}")
+        win.after(50, update)
+
+    buttons = ttk.Frame(body)
+    buttons.grid(row=6, column=0, sticky="w")
+    go = ttk.Button(buttons, text="Build Game", command=start)
+    go.pack(side="left")
+    warm = ttk.Button(buttons, command=lambda: start(True))
+    warm.pack(side="left", padx=10)
     play = ttk.Button(body, text="Play", command=launch)
-    play.grid(row=5, column=1)
-    if not (OUT / PROGRAM).exists() or not (OUT / TITLE).exists():
-        play.config(state="disabled")
-    else:
+    play.grid(row=6, column=1)
+    controls()
+    if (OUT / PROGRAM).exists() and (OUT / TITLE).exists():
         status.set("Game installed. Select Play or choose a disc image to rebuild.")
+    win.protocol("WM_DELETE_WINDOW", close)
     update()
     win.mainloop()
 
@@ -352,8 +493,20 @@ if __name__ == "__main__":
     parser.add_argument("image", nargs="?", type=Path)
     parser.add_argument("--rebuild", action="store_true", help="Use the existing private game folder")
     parser.add_argument("--setup", action="store_true", help="Install missing dependencies before building")
+    parser.add_argument("--warmup", action="store_true", help="Prepare known Vulkan shaders and pipelines without playing")
     args = parser.parse_args()
-    if args.image or args.rebuild:
+    if args.warmup:
+        if args.image or args.rebuild or args.setup:
+            parser.error("Run --warmup separately after building the game.")
+        job = Warmup()
+        try:
+            print(job.run(lambda label, *_: print(label, flush=True)))
+        except KeyboardInterrupt:
+            job.cancel()
+            parser.exit(130, "Warm-up cancelled.\n")
+        except (OSError, RuntimeError, ValueError) as exc:
+            parser.exit(1, f"Warm-up failed: {exc}\n")
+    elif args.image or args.rebuild:
         try:
             build(args.image, auto=args.setup or PACKAGED)
         except (OSError, RuntimeError, ValueError) as exc:

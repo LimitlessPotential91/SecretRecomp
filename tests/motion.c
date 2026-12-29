@@ -20,7 +20,23 @@ int pc_fps(void) { return rate; }
 int pc_gpu_samples(void) { return pc_samples(); }
 int pc_gameplay(void) { return playing; }
 int pc_in_game(void) { return playing; }
+uint64_t pc_profile_start(void) { return 0; }
+void pc_profile_end(int phase,uint64_t t) { (void)phase; (void)t; }
 void pc_shader_reset(void) {}
+static unsigned batches,selected[4],selection_count;
+void pc_prepare_programs(const GxRecipe *keys,unsigned count,GxShader *out) {
+    assert(count==2 && !pc_recorder);
+    assert(keys[0].tev.stages==2 && keys[0].vertex.has_normal);
+    assert(keys[1].tev.stages==3 && keys[1].state.depth_write);
+    out[0]=20;
+    out[1]=30;
+    batches++;
+}
+static void use_shader(GxShader shader) {
+    assert(selection_count<4);
+    selected[selection_count++]=shader;
+}
+static void use_state(const GxRenderState *state) { assert(state->depth_write); }
 void pc_read_exposed(void) {}
 
 static const GxRectangle area={0,0,640,480};
@@ -73,7 +89,7 @@ static void send(const void *data,int count) {
     draws++;
 }
 static void draw(int type,int count) { assert((type==PRIM_QUADS && count==24) || (type==PRIM_TRIANGLES && count==3) || (type==PRIM_STRIP && (count==3 || count==4))); }
-const GxBackend gx_backend_vulkan={.texture_bind=bind,.copy_color=copy,.clear=reset,.constants_send=constants,.vertices_send=send,.draw=draw};
+const GxBackend gx_backend_vulkan={.shader_use=use_shader,.render_state=use_state,.texture_bind=bind,.copy_color=copy,.clear=reset,.constants_send=constants,.vertices_send=send,.draw=draw};
 const GxBackend *gx_backend=&gx_backend_vulkan;
 void pc_vk_sample(const GxRectangle *from) {
     assert(from==&area && draws==expected_draws && pc_sample==++intermediates);
@@ -383,5 +399,30 @@ int main(void) {
     shadows(900,0,0); // cut
     particles(0,0);
     particles(1,3);
+    // First-use preparation must preserve draw order, including when an
+    // immediate read drains the frame before a regular present.
+    pc_set_samples(30);
+    for (int flush=0;flush<=1;flush++) {
+        selection_count=0;
+        pc_start_frame();
+        TevKey tev={.stages=2};
+        VertexKey vertex={.has_normal=1};
+        gx.xf[0x1026]=1;
+        assert(!pc_defer_shader(&tev,&vertex));
+        gx.xf[0x1026]=0;
+        assert(pc_defer_shader(&tev,&vertex));
+        pc_sink()->shader_use(10);
+        tev.stages=3;
+        assert(pc_defer_shader(&tev,&vertex));
+        pc_sink()->render_state(&(GxRenderState){.depth_write=1});
+        tev.stages=2;
+        assert(pc_defer_shader(&tev,&vertex));
+        assert(!selection_count);
+        if (flush) pc_flush_frame();
+        pc_finish_frame(&area);
+        assert(!pc_recorder && batches==(unsigned)flush+1 && selection_count==4);
+        assert(selected[0]==20 && selected[1]==10 && selected[2]==30 && selected[3]==20);
+        assert(!pc_defer_shader(&tev,&vertex));
+    }
     puts("Verified distant pivots, instancing, rigid and skinned joints, projected shadows, sprites, weather, HUD, cadence, cuts and menus");
 }
