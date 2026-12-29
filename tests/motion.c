@@ -10,6 +10,7 @@
 #include "pc.h"
 
 GxState gx;
+TevKey gx_last_tev;
 GxCalledList gx_called_list;
 Vertex *gx_reserved;
 unsigned gx_xf_written[XF_PARTS],gx_used_maps;
@@ -34,14 +35,33 @@ static void constants(int slot,const void *data,size_t n) {
     assert(slot==CONSTANTS_MATRICES && (n==12*sizeof(float) || n==sizeof matrix));
     memcpy(matrix,data,n);
 }
+// A light-space mesh, colour copy, receiver and two unrelated draws.
+// The projection uses a different index from the texture map.
+static char texture[2];
+static float project[4],atlas[4],rain[4][6];
+static void bind(int map,GxTexture *t,const GxSampling *sampling) {
+    assert(map==2 && t && sampling->magnify_linear);
+}
+static void copy(GxTexture *t,const GxRectangle *from,int w,int h,GxChannels channels,int smooth) {
+    (void)channels;
+    assert(draws==1 && t==(GxTexture *)texture && from->width==area.width && w==320 && h==240 && smooth);
+}
 static void send(const void *data,int count) {
+    const Vertex *points=data;
+    if (count==24) {
+        for (int i=0;i<6;i++) rain[pc_sample][i]=matrix[3]+points[4*i].position[0];
+        draws++;
+        return;
+    }
     if (count==4) {
         assert(draws>=1 && draws<expected_draws);
-        marks[pc_sample][draws-1]=((const Vertex *)data)->position[0];
+        marks[pc_sample][draws-1]=matrix[3]+points->position[0];
+        atlas[pc_sample]=points->uv[0][0];
         draws++;
         return;
     }
     assert(draws<4 && count==3);
+    if (draws==1) project[pc_sample]=matrix[15];
     const Vertex *v=data;
     for (int i=0;i<2;i++) {
         const float *m=matrix+4*v[i].matrix[VERTEX_MATRIX_POSITION];
@@ -52,8 +72,8 @@ static void send(const void *data,int count) {
     }
     draws++;
 }
-static void draw(int type,int count) { assert((type==PRIM_TRIANGLES && count==3) || (type==PRIM_STRIP && (count==3 || count==4))); }
-const GxBackend gx_backend_vulkan={.clear=reset,.constants_send=constants,.vertices_send=send,.draw=draw};
+static void draw(int type,int count) { assert((type==PRIM_QUADS && count==24) || (type==PRIM_TRIANGLES && count==3) || (type==PRIM_STRIP && (count==3 || count==4))); }
+const GxBackend gx_backend_vulkan={.texture_bind=bind,.copy_color=copy,.clear=reset,.constants_send=constants,.vertices_send=send,.draw=draw};
 const GxBackend *gx_backend=&gx_backend_vulkan;
 void pc_vk_sample(const GxRectangle *from) {
     assert(from==&area && draws==expected_draws && pc_sample==++intermediates);
@@ -178,6 +198,77 @@ static void lock_on(int x,int glow,int pieces) {
     assert(intermediates==3);
 }
 
+static void begin_effects(void) {
+    intermediates=0;
+    expected_draws=4;
+    pc_set_samples(rate);
+    pc_start_frame();
+    GxClear clear={.area=area,.color_write=1,.depth_write=1};
+    pc_sink()->clear(&clear);
+}
+static void shadows(float x,int other,int expected) {
+    begin_effects();
+    gx.bp[0x40]=0x17;
+    gx_called_list.address=77;
+    gx_used_maps=0;
+    triangle(x,1,0,1);
+    pc_sink()->copy_color((GxTexture *)texture,&area,320,240,(GxChannels){0},1);
+    pc_sink()->texture_bind(2,(GxTexture *)(texture+other),&(GxSampling){.magnify_linear=1});
+    gx_used_maps=4;
+    gx_last_tev.stages=1;
+    gx_last_tev.stage[0]=(TevStage){.reads_texture=1,.texture_on=1,.map=2,.coordinate=1};
+    gx.xf[0x1041]=6;
+    gx.xf[0x1026]=0;
+    gx_called_list.address=79;
+    float m[24]={1,0,0,-x,0,1,0,0,0,0,1,-30,
+                 1,0,0,x/16,0,1,0,0,0,0,0,1};
+    Vertex v[3]={0};
+    for (int i=0;i<3;i++) v[i].matrix[VERTEX_MATRIX_COORDINATE+1]=3;
+    pc_sink()->constants_send(CONSTANTS_MATRICES,m,sizeof m);
+    pc_sink()->vertices_send(v,3);
+    pc_sink()->draw(PRIM_TRIANGLES,3);
+    gx_used_maps=gx_called_list.address=gx.bp[0x40]=0;
+    triangle(x,1,1,0);
+    triangle(0,7,0,1);
+    pc_finish_frame(&area);
+    assert(intermediates==expected && project[0]==x/16 && samples[0][0]==x+1);
+    for (int i=1;i<=expected;i++) {
+        float t=x-4+4.f*i/(expected+1);
+        assert(samples[i][1]==-t && samples[i][2]==t+1 && samples[i][3]==7);
+        assert(samples[i][0]==(other?x:t)+1 && project[i]==(other?x:t)/16);
+    }
+}
+
+static void particles(int step,int expected) {
+    begin_effects();
+    triangle(0,0,0,1); // no rigid draws to seed this scene
+    gx.xf[0x1026]=0;
+    gx.bp[0x41]=0x54bd;
+    pc_draw_material(123);
+    Vertex v[24]={0};
+    for (int i=0;i<3;i++) {
+        float m[12]={1,0,0,step*4,0,1,0,0,0,0,1,-600};
+        if (i<2) m[3]+=((i+step)%2)*20;
+        int count=i==2?24:4;
+        for (int j=0;j<count;j++) {
+            v[j].uv[0][0]=step+(j%4)/4.f;
+            v[j].position[0]=i<2?0:(j/4)*(step && j>=20?24:2)+step;
+        }
+        memcpy(gx.xf,m,sizeof m);
+        pc_sink()->constants_send(CONSTANTS_MATRICES,m,sizeof m);
+        pc_sink()->vertices_send(v,count);
+        pc_sink()->draw(i==2?PRIM_QUADS:PRIM_STRIP,count);
+    }
+    pc_finish_frame(&area);
+    assert(intermediates==expected && marks[0][0]==step*24 && rain[0][0]==step*5);
+    for (int i=1;i<=expected;i++) {
+        float t=(float)i/(expected+1);
+        assert(marks[i][0]==20+4*t && marks[i][1]==4*t && atlas[i]==1);
+        for (int j=0;j<5;j++) assert(rain[i][j]==j*2+5*t);
+        assert(rain[i][5]==125); // recycled drop, even far from camera
+    }
+}
+
 int main(void) {
     frame(0,0);  // backend change
     frame(0,0);  // acquire history
@@ -191,14 +282,14 @@ int main(void) {
     }
     int shown=0;
     uint64_t first=0;
-    for (int i=0;i<4;i++) assert(pc_choose_sample(3,&shown,&first,100+i*8333333)==(i+1)%4);
+    for (int i=0;i<4;i++) assert(pc_choose_sample(3,&shown,&first,1,100+i*8333333)==(i+1)%4);
     rate=0;
     shown=0;
-    assert(pc_choose_sample(3,&shown,&first,10)==1);
-    assert(pc_choose_sample(3,&shown,&first,1000)==1);
-    assert(pc_choose_sample(3,&shown,&first,8400000)==2);
-    assert(pc_choose_sample(3,&shown,&first,17000000)==3);
-    assert(pc_choose_sample(3,&shown,&first,26000000)==0);
+    assert(pc_choose_sample(3,&shown,&first,1,10)==1);
+    assert(pc_choose_sample(3,&shown,&first,1,1000)==1);
+    assert(pc_choose_sample(3,&shown,&first,1,8400000)==2);
+    assert(pc_choose_sample(3,&shown,&first,1,17000000)==3);
+    assert(pc_choose_sample(3,&shown,&first,1,26000000)==0);
     frame(900,0); // camera cut
     rate=30;
     frame(901,0);
@@ -259,5 +350,38 @@ int main(void) {
     lock_on(254,0,0);
     lock_on(258,0,10);
     assert(marks[1][0]==259); // re-acquisition
-    puts("Verified distant pivots, instancing, rigid and skinned joints, sprites, HUD, cadence, cuts and menus");
+    // Uneven presentation, missed slots and 144 Hz Unlimited polling.
+    shown=0;
+    assert(pc_choose_sample(3,&shown,&first,1,1)==1);
+    assert(pc_choose_sample(3,&shown,&first,1,16800001)==3);
+    assert(pc_choose_sample(3,&shown,&first,1,35000001)==0);
+    rate=0;
+    shown=0;
+    int sequence[]={1,1,2,3,0};
+    for (int i=0;i<5;i++) assert(pc_choose_sample(3,&shown,&first,1,1+i*6944444)==sequence[i]);
+    // At 144 Hz the first poll can be almost a refresh late. The last
+    // of four polls still needs to reach the native endpoint.
+    shown=0;
+    for (int i=0;i<4;i++)
+        assert(pc_choose_sample(3,&shown,&first,1,6000001+i*6944444)==(i+1)%4);
+    shown=0;
+    assert(pc_choose_sample(3,&shown,&first,1,17000001)==3);
+    assert(pc_choose_sample(3,&shown,&first,1,26000001)==0);
+    rate=30;
+    shadows(0,0,0);
+    rate=60;
+    shadows(0,0,0);
+    shadows(4,0,1);
+    rate=120;
+    shadows(8,0,3);
+    shadows(12,1,3); // another colour texture bound to the same map
+    playing=0;
+    shadows(12,0,0);
+    playing=1;
+    shadows(12,0,0);
+    shadows(16,0,3);
+    shadows(900,0,0); // cut
+    particles(0,0);
+    particles(1,3);
+    puts("Verified distant pivots, instancing, rigid and skinned joints, projected shadows, sprites, weather, HUD, cadence, cuts and menus");
 }

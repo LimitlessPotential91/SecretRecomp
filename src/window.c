@@ -246,7 +246,7 @@ void pc_presented(int index,uint64_t arrival,uint64_t now) {
 
 static SDL_Texture *cpu_view(uint64_t now) {
     if (!latest) return NULL;
-    int index=pc_choose_sample(incoming.samples,&shown,&first,now);
+    int index=pc_choose_sample(incoming.samples,&shown,&first,incoming.time,now);
     if (uploaded!=index) pc_presented(index,incoming.time,now);
     if (uploaded!=index && !SDL_UpdateTexture(latest,NULL,incoming.data[index],width*4)) fail("frame upload failed");
     uploaded=index;

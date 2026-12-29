@@ -249,7 +249,7 @@ static SDL_Texture *view_locked(uint64_t now) {
         for (int k=0;k<2;k++) allocate(&extra[k][available],width,height,0);
         ++available;
     }
-    int index=pc_choose_sample(count,&shown,&first,now);
+    int index=pc_choose_sample(count,&shown,&first,arrival,now);
     Image *source=index?&extra[bank][index-1]:raw+head;
     if (index!=last_index) pc_presented(index,arrival,now);
     int aa=pc_wanted_aa();

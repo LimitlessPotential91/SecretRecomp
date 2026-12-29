@@ -130,7 +130,7 @@ Optional gyro mode requires an SDL controller and driver that expose motion sens
 - Render Scale offers Native, Quality, Balanced, Performance and Ultra Performance. The reduced-resolution presets disable separate AA and scale the result to the output using the presentation sampler. AMD FSR 3 is unimplemented.
 - At Native scale choose Off, FXAA or TAA. 4× SSAA is available through 960p. 4× MSAA requires OpenGL and hardware support.
 - VSync is between Render Scale and Frame Rate Limiter. It starts off and can be changed while playing. When enabled, the display refresh rate can limit presentation even if the limiter is set to Unlimited.
-- Frame Rate Limiter supports 30, 60, 120 and Unlimited. Gameplay still advances at 30 Hz. At 60 and 120 the renderer draws one or three intermediate 3D views per game tick. It tracks scenery, animated models, soul orbs and similar triangle sprites. The homing reticle follows its target between game ticks. Fixed HUD elements retain their original positions. Unlimited can present as often as the system allows, with up to 120 distinct views per second.
+- Frame Rate Limiter supports 30, 60, 120 and Unlimited. Gameplay still advances at 30 Hz. At 60 and 120 the renderer draws one or three intermediate views per game tick. These include projected shadows, scenery, animated models, moving sprites and the homing reticle. Unlimited selects views by elapsed time since each set became available. A 144 Hz display can show repeated views because the renderer produces at most 120 distinct views per second.
 - Scene cuts, newly visible objects, some effects and menu animations can move at the original rate. If a scene needs an immediate graphics read, the game can skip interpolation for that frame. Extra views increase GPU work and memory use. Use the 30 fps option for the lowest cost. Only TAA mixes colour from another frame.
 - **FPS Overlay** shows display and game rates, process CPU and RAM, and device GPU usage where available. GPU usage displays N/A if the driver exposes no supported counter.
 - **Debug Menu → Performance Logging** writes CSV files in `~/.config/SecretRecomp` (on Windows, under the user profile if HOME is unset). Each file contains per-frame timing, draw and transfer counts, shader activity, scene estimates, recent file and sound requests, input events and resource usage. Switch logging off before collecting the file.
@@ -154,10 +154,23 @@ Open **PC Settings → Debug Menu**. All three overrides start off. All Missions
 
 ## Checking interpolation
 
-After building on Linux, run the following from the project folder with the SDL development headers installed. This test uses synthetic triangles. It checks that rigid and animated parts meet during camera turns, identical models keep separate positions, and cuts and menu transitions clear motion history.
+Both rendering backends replay the same recorded GX draws. Only the positions and corresponding transforms of matched objects change between ticks. The game still controls input, collision, animation, spawning and visibility. The renderer draws the original view last, with its original depth and sampling state.
+
+| Draw type | Behaviour between game ticks |
+| --- | --- |
+| Projected shadows | Move the silhouette in light space and the receiving surface's texture projection at the same fraction of the tick as the scene. Identify the projection from the copied colour texture and its position-generated coordinates. |
+| Soul orbs, billboards and blended particles | Match immediate triangles and quads and move corresponding corners in camera space. Quads can advance to another atlas cell of the same layout. Texture frames, colour and opacity stay discrete. |
+| Batched weather | Match by batch layout and slot. Reject unusually large jumps when drops wrap around the weather volume. |
+| Scenery, models and other connected geometry | Keep the shared transform and skinned vertex paths. Never split a connected strip into independent sprites. |
+| Homing reticle | Move matching pieces together. A target switch or missing reticle breaks continuity. |
+| HUD counters, prompts, menus, movies, wipes and full-screen effect passes | Use the current game draw. These include text, control glyphs, cursor highlights and tutorial overlays. |
+
+Missing history, incompatible draws, large jumps and immediate graphics reads can leave an effect at the original rate. Matching is approximate when identical effects cross or a particle slot is reused. Pause, backend changes and leaving the 3D scene discard history.
+
+After building on Linux, run the following from the project folder with the SDL development headers installed. The synthetic test checks joined meshes, repeated models, shadows, sprite ordering, weather, HUD behaviour, cuts and presentation timing, including delayed polls at 144 Hz.
 
 ```sh
-cc -I.local/sdk/usr/include -I.local/work/recomp/runtime -Isrc -O2 tests/motion.c src/motion.c -lm -o .local/checkgeometry
+cc -Isrc -I.local/sdk/usr/include -I.local/work/recomp/runtime -O2 tests/motion.c src/motion.c -lm -o .local/checkgeometry
 .local/checkgeometry
 ```
 

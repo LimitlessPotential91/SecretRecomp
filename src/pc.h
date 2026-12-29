@@ -39,7 +39,7 @@ int pc_options_visible(void);
 int pc_fps(void);
 void pc_set_samples(int fps);
 int pc_samples(void);
-int pc_choose_sample(int count,int *shown,uint64_t *first,uint64_t now);
+int pc_choose_sample(int count,int *shown,uint64_t *first,uint64_t arrival,uint64_t now);
 void pc_pad(SDL_Gamepad *pad, const float *accel, const float *gyro, float x, float y);
 
 enum { AA_OFF, SSAA, FXAA, TAA, MSAA };
