@@ -20,7 +20,7 @@ Secret Recomp is currently in active development. Bugs, crashes, graphical issue
 | Platform | Testing status |
 |---|---|
 | Linux | 🟡 Experimental |
-| Windows | Cross-compiled on Linux. Native execution untested. |
+| Windows | Tested under Wine on Linux. Native Windows testing is still needed. |
 
 ### Game mode compatibility
 
@@ -43,6 +43,8 @@ Download the file for your operating system. You need an x86-64 CPU with AVX2, B
 - **Linux x86-64** — mark `SecretRecompLauncher.Appimage` executable in file properties or run `chmod +x SecretRecompLauncher.Appimage`, then open it. If FUSE is unavailable, use `./SecretRecompLauncher.Appimage --appimage-extract-and-run`. A graphical session with X11 or XWayland is required for Tk.
 
 Choose **Browse**, select the image and press **Build Game**. Allow the dependency installation prompts. The first build can take several minutes. Press **Play** when it finishes. On later launches, use **Play** directly. Close the game before rebuilding. Keep the launcher open while building.
+
+After updating the launcher, use **Build Game** once to apply fixes to an existing installation. **Play** starts the previously built game. Source users can run `python3 builder.py --rebuild` on Linux or `Builder.bat --rebuild` on Windows to reuse the extracted files.
 
 The launchers keep game files and tools in a writable per-user directory. On Windows this is `%LOCALAPPDATA%\SecretRecomp`. On Linux it is `$XDG_DATA_HOME/SecretRecomp` or `~/.local/share/SecretRecomp`. The executable is inside `build` and the build log is in `.local/build.log`. The source builder uses the project directory instead. Moving the launcher does not move the game.
 
@@ -132,7 +134,8 @@ Optional gyro mode requires an SDL controller and driver that expose motion sens
 - Scene cuts, newly visible objects, some effects and menu animations can move at the original rate. If a scene needs an immediate graphics read, the game can skip interpolation for that frame. Extra views increase GPU work and memory use. Use the 30 fps option for the lowest cost. Only TAA mixes colour from another frame.
 - **FPS Overlay** shows display and game rates, process CPU and RAM, and device GPU usage where available. GPU usage displays N/A if the driver exposes no supported counter.
 - **Debug Menu → Performance Logging** writes CSV files in `~/.config/SecretRecomp` (on Windows, under the user profile if HOME is unset). Each file contains per-frame timing, draw and transfer counts, shader activity, scene estimates, recent file and sound requests, input events and resource usage. Switch logging off before collecting the file.
-- **Debug Menu → Crash and Hang Logging** creates a separate `diagnostic-*.log` in the same folder. It records runtime messages, reported faults and frame counts. It also logs the goal, results screen and XP transitions with the active progression overrides, even when frames keep updating. An independent thread records the display and graphics stages when a frame counter stays unchanged for one second. It flags a possible hang at five seconds and records recovery. Long loads can trigger this warning. If the entire process stops, the last written entry may be the only clue. Turn this on before reproducing the issue and share the newest log after checking it for private paths. It works independently of Performance Logging and does not change saving.
+- **Debug Menu → Crash and Hang Logging** creates a separate `diagnostic-*.log` in the same folder. Enable it before reproducing the problem. It records faults, frame counts, progression overrides and the steps through goal acceptance, results music, XP, pause and resume. An `Archive DVD callback` entry shows the read result in bytes or a negative error code. Check for private paths before sharing the log. This option works independently of Performance Logging and does not change saving.
+- The watchdog records the display and graphics stages after a second without frames. It flags a possible hang after five seconds without frames or without progress through a monitored automatic transition. It ignores time spent waiting for player input. When the game next polls, the log can also include thread stacks, interrupts, queued replies and audio buffer statistics. Long loads can trigger warnings. The watchdog records recovery and never advances the game itself.
 - See [PROGRESS.md](PROGRESS.md) for known limitations.
 
 ## Testing missions and abilities

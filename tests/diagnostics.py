@@ -47,6 +47,10 @@ with TemporaryDirectory(dir=root / ".local") as folder:
         log = report.read_text(errors="replace")
         if "resumed" not in log or "inspect: wrote" not in log:
             raise RuntimeError("Missing recovery or runtime diagnostics")
+        snapshot = log.split("Possible hang", 1)[-1]
+        for marker in ("interrupts taken", "state: IPC", "replies waiting", " calls:", "sound: second"):
+            if marker not in snapshot:
+                raise RuntimeError(f"Missing guest snapshot detail {marker!r}")
         if proc.poll() is not None or list((work / "saves").glob(".test-*")):
             raise RuntimeError("Unexpected exit or isolated progression")
         print("Verified live stall detection, recovery, runtime logging and normal saves")

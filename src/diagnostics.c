@@ -25,14 +25,28 @@ static pthread_t observer;
 static _Atomic int active;
 static _Atomic unsigned ticks[2];
 static _Atomic(const char *) stages[2]={"startup","startup"};
+static _Atomic(const char *) pending;
+static _Atomic int snapshot;
 
-// A mission can stop progressing while both frame counters keep moving.
-// Record the title's transitions separately from the frame watchdog.
-void pc_result_event(const char *event) {
+// Only the title thread reports transitions. As with stages, event names
+// are string literals. Don't retain pointers to guest memory.
+void pc_transition(const char *event,int automatic) {
     if (!active) return;
+    pending=automatic?event:NULL;
     unsigned flags=pc_overrides();
     fprintf(stderr,"[game frame %u] %s. Missions %u, skills %u, level override %u\n",
             atomic_load(&ticks[1]),event,flags&1,(flags>>1)&1,flags>>8);
+}
+
+void pc_archive_complete(int result) {
+    if (active) fprintf(stderr,"[game frame %u] Archive DVD callback, result %d\n",
+                        atomic_load(&ticks[1]),result);
+}
+
+// Consume this request at the next poll on the guest thread. A blocked
+// thread may never poll again, so the observer also logs its own snapshot.
+int pc_take_snapshot(void) {
+    return atomic_load_explicit(&snapshot,memory_order_relaxed) && atomic_exchange(&snapshot,0);
 }
 
 // Callers supply string literals. No observer access to game memory or
@@ -50,10 +64,23 @@ void pc_heartbeat(int guest) {
 static void *observe(void *unused) {
     (void)unused;
     unsigned last[2]={0}, seconds[2]={0};
+    const char *previous=NULL;
+    unsigned waiting=0;
     const char *name[]={"display","game"};
     for (unsigned n=1;active;n++) {
         for (int i=0;i<10 && active;i++) SDL_Delay(100);
         if (!active) break;
+        const char *phase=atomic_load(&pending);
+        if (phase!=previous) {
+            if (waiting>=5) fprintf(output,"[%us] Transition progressed after %us at %s\n",n,waiting,previous);
+            previous=phase;
+            waiting=0;
+        } else if (phase && ++waiting==5) {
+            fprintf(output,"[%us] Possible transition hang after %s for %us, frames %u/%u, display %s, GX %s\n",
+                    n,phase,waiting,atomic_load(&ticks[0]),atomic_load(&ticks[1]),
+                    atomic_load(&stages[0]),atomic_load(&stages[1]));
+            snapshot=1;
+        }
         for (int i=0;i<2;i++) {
             unsigned count=ticks[i];
             if (last[i]==count) {
@@ -62,8 +89,10 @@ static void *observe(void *unused) {
                     fprintf(output,"[%us] %s unchanged for %us. Display stage %s, GX stage %s, frames %u/%u\n",
                             n,name[i],seconds[i],atomic_load(&stages[0]),atomic_load(&stages[1]),
                             atomic_load(&ticks[0]),atomic_load(&ticks[1]));
-                if (seconds[i]==5)
+                if (seconds[i]==5) {
                     fprintf(output,"[%us] Possible hang in %s. No frames for 5 seconds, last frame %u\n",n,name[i],count);
+                    if (i==1 && !phase) snapshot=1;
+                }
             } else {
                 if (seconds[i]>=1) fprintf(output,"[%us] %s resumed after %u seconds\n",n,name[i],seconds[i]);
                 seconds[i]=0;
@@ -78,6 +107,7 @@ static void *observe(void *unused) {
 static void finish(void) {
     if (!output) return;
     if (atomic_exchange(&active,0)) pthread_join(observer,NULL);
+    snapshot=0;
     fflush(stderr);
     if (saved>=0) {
         dup2(saved,2);
@@ -116,6 +146,7 @@ void pc_diagnostics(int enable) {
     fprintf(output,"VSync %s, anti-aliasing %s, render scale %s\n",
             setting_value(VSYNC),setting_value(AA),setting_value(UPSCALE));
     ticks[0]=ticks[1]=0;
+    pending=NULL;
     active=1;
     if (pthread_create(&observer,NULL,observe,NULL)) { active=0; goto failed; }
     if (!registered) { atexit(finish); registered=1; }

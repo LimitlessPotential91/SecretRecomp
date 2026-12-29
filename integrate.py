@@ -18,6 +18,25 @@ def change(text, before, after):
     return text.replace(before, after)
 
 
+def archive_callback(text):
+    # The asynchronous branch of the archive reader saves its callback in
+    # r27, submits a DVD read with a forwarding stub, then publishes r27 to
+    # the stub's global slot. Restoring interrupts in the SDK can deliver
+    # the reply before that store. The stub only forwards the SDK arguments
+    # and clears the slot. Give the SDK the actual callback instead. It
+    # saves r7 on this file request before queueing it. The synchronous
+    # branch has a separate call site and keeps its original polling path.
+    submit = " if (1) { cpu.lr = 0x800b62dcu; f_80532e04(); }\n"
+    priority = "cpu.r[8] = (uint32_t)(2);\n"
+    compare = "cpu.cr[0] = cr_compare((int32_t)cpu.r[3], 0);\n"
+    original = ("cpu.r[7] = 0x800b0000u;\n"
+                "cpu.r[7] = cpu.r[7] + (uint32_t)(25172);\n" + priority + submit + compare +
+                " if (cr_bit(2)) { goto L_800b62e8; }\n"
+                "wr32((cpu.r[13] + -20320), cpu.r[27]);\n")
+    direct = "cpu.r[7] = cpu.r[27];\n" + priority + submit + compare
+    return change(text.replace(direct, original), original, direct)
+
+
 def patch_title(folder):
     # The strap page occupies states 0..2. Keep the original resource setup
     # and continue at the game's next state (the publisher movie).
@@ -52,8 +71,15 @@ def patch_title(folder):
     query = " extern unsigned pc_overrides(void);"
     level = query + " unsigned level=pc_overrides()>>8;"
     sync = " extern void pc_sync_level(unsigned,GuestFunction,int);"
-    def event(name):
-        return f' extern void pc_result_event(const char *); pc_result_event("{name}");'
+    legacy_events = {}
+
+    def event(name, pending=False):
+        code = f' extern void pc_transition(const char *,int); pc_transition("{name}",{int(pending)});'
+        legacy_events[code] = f' extern void pc_result_event(const char *); pc_result_event("{name}");'
+        return code
+
+    part = folder / "part0014.c"
+    put(part, archive_callback(part.read_text(encoding="utf8")))
     audio = " extern void pc_menu_audio(GuestFunction,int); pc_menu_audio(f_800bb7f0,"
     # This branch replaces the gesture predicate for the local player only.
     # Keep the original condition for the remaining players.
@@ -131,9 +157,24 @@ def patch_title(folder):
          query + " if (cpu.lr==0x801b92f0u && (pc_overrides()&1)) { cpu.r[3]=0xffffffffu; return; }"),
         ("part0056.c", "cpu.r[0] = rd32((cpu.r[3] + 2576));",
          level + " if (level) cpu.r[0]=level;"),
-        # One-shot transitions shared by the goal and results screens.
-        ("part0032.c", "L_80122e10:;", event("Mission goal accepted")),
+        # Watch only automatic transitions. A player can legitimately
+        # leave the pause menu or the results screen open indefinitely.
+        ("part0032.c", "L_80122e10:;", event("Mission goal accepted", True)),
+        ("part0022.c", "L_800ef130:;", event("Goal archive requested", True)),
+        ("part0022.c", "cpu.lr = 0x800ef540u;", event("Goal archive ready", True)),
+        ("part0022.c", "cpu.lr = 0x800ef8b0u; f_800bb7f0();", event("Results music and cue requested", True)),
+        ("part0029.c", "L_801163ac:;", event("Results alternate intro ready")),
         ("part0029.c", "L_80116474:;", event("Results intro ready")),
+        ("part0023.c", "L_800f0d90:;", event("Pause archive requested", True)),
+        ("part0023.c", "L_800f0e10:;", event("Pause archive processed")),
+        ("part0023.c", "cpu.lr = 0x800f1020u; f_800bb7f0();", event("Continue selected", True)),
+        ("part0023.c", "cpu.lr = 0x800f1a00u; f_8011a808();", event("Pause dismissed", True)),
+        ("part0023.c", "cpu.lr = 0x800f1874u; f_8011a7e4();", event("Continue animation finished")),
+        ("part0023.c", "cpu.lr = 0x800f1824u; f_8011a7e4();", event("Pause fade finished")),
+        ("part0033.c", "void f_80126f60(void) { POLL();",
+         " extern void pc_archive_complete(int); pc_archive_complete((int32_t)cpu.r[3]);"),
+        ("part0033.c", "void f_80127170(void) { POLL();", event("Waiting for archive cleanup", True)),
+        ("part0033.c", "L_801271e4:;", event("Archive cleanup returned")),
         ("part0023.c", "void f_800f01d0(void) { POLL();", event("Results advance requested")),
         # The results screen transfers score, mission and bonus XP to
         # the real profile in increments. A forced level masks those
@@ -148,6 +189,10 @@ def patch_title(folder):
         code = anchor + suffix
         part = folder / name
         body = part.read_text(encoding="utf8").replace(code, anchor)
+        # Replace the whole old hook, including any XP code after it.
+        for current, previous in legacy_events.items():
+            if suffix.startswith(current):
+                body = body.replace(anchor + previous + suffix[len(current):], anchor)
         put(part, change(body, anchor, code))
 
 
@@ -397,6 +442,21 @@ def runtime(upstream, work, source):
             text = change(text, anchor, '#include "pc.h"\n' + anchor + '\n  pc_init(&count, &arguments);')
             text = change(text, "  gx_choose_scale();", "  gx_choose_scale();\n  pc_scale();")
         elif file.name == "debug.c":
+            # Use the existing guest-thread reporters. The observer must
+            # never walk stacks or inspect the live IPC queue itself.
+            text = change(text, "  if (debug_threads_now) {", """  extern int pc_take_snapshot(void);
+  if (pc_take_snapshot()) {
+    interrupts_describe();
+    hardware_describe();
+    debug_threads();
+    report_next_sound = 1;
+  }
+  if (debug_threads_now) {""")
+            anchor = "static void report_sound(uint64_t second) {"
+            text = change(text, anchor, "static int report_next_sound;\n" + anchor)
+            anchor = "  if (!lost && (!every || counts.fill_low == UINT32_MAX)) return;"
+            text = change(text, anchor, """  if (!report_next_sound && !lost && (!every || counts.fill_low == UINT32_MAX)) return;
+  report_next_sound = 0;""")
             text = change(text, "  if (gap_ms > 20) {", """
   extern void pc_timing(float,double,double,double,double,double,double);
   pc_timing(gap_ms,stage_ticks[STAGE_IDLE]/60750.,stage_ticks[STAGE_STREAM]/60750.,
