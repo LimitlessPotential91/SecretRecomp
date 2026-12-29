@@ -75,8 +75,13 @@ static void highlight(int x,int y,int w) {
             SDL_MapSurfaceRGBA(page,102+pad*3,24+pad*2,6,205));
     }
 }
+enum { PARTY_HELP=9 };
 static void paint(int state) {
     SDL_ClearSurface(page,0,0,0,0);
+    if (state==PARTY_HELP) {
+        help("Party Mode is unavailable until a future update.");
+        return;
+    }
     if (state==2) {
         help(confirm_quit?"Select again to quit. Back cancels.":"Close the game and return to the desktop.");
         return;
@@ -89,6 +94,19 @@ static void paint(int state) {
         }
     }
     if (!menu) return;
+    if (party_warning) {
+        words("PARTY MODE WARNING",109,69,25,420,INK);
+        words("Party Mode is unsupported and has not been fully",109,112,21,422,INK);
+        words("tested. You may encounter graphical issues,",109,138,21,422,INK);
+        words("crashes, softlocks or other unexpected behaviour.",109,164,21,422,INK);
+        words("Proceed at your own risk.",109,209,22,418,INK);
+        highlight(92,278,225);
+        highlight(323,278,228);
+        words("Back to cancel",139,278,21,165,WHITE);
+        words("Accept to enable",364,278,21,168,WHITE);
+        help("Enable Party Mode for this session only?");
+        return;
+    }
     const char *title[]={"","PC SETTINGS","KEYBOARD AND MOUSE","CONTROLLER","DEBUG MENU"};
     words(title[menu],106,65,26,313,INK);
     char count[40];
@@ -101,9 +119,11 @@ static void paint(int state) {
         const char *name,*val;
         if (menu==4) {
             static const char *names[]={"Performance Logging","All Missions Unlocked","All Skills Unlocked",
-                                         "Sonic Level Override","Crash and Hang Logging","Return"};
+                                         "Sonic Level Override","Crash and Hang Logging",
+                                         "Enable Experimental Party Mode","Return"};
             name=names[i];
-            val=LOGGING+i==SETTINGS?">":setting_value(LOGGING+i);
+            if (i==PARTY_ROW) val=pc_main_blocked(MAIN_PARTY)?"Off":"On";
+            else val=i==DEBUG_RETURN_ROW?">":setting_value(LOGGING+i);
         } else if (menu==1) {
             name=options[i];
             val=i<KEY_ROW?setting_value(i):">";
@@ -112,13 +132,13 @@ static void paint(int state) {
             name=actions[action_order[i]];
             val=capturing && hot?"Listening...":label(config.binding[menu-2][action_order[i]]);
         }
-        words(name,109,y,21,233,hot?WHITE:INK);
-        words(val,376,y,21,161,hot?GOLD:INK);
+        words(name,109,y,21,menu==4 && i==PARTY_ROW?260:233,hot?WHITE:INK);
+        words(val,menu==4?411:376,y,21,menu==4?126:161,hot?GOLD:INK);
     }
     if (menu==4) {
         words(pc_test_session()?"Test session. Progress is discarded on exit.":
-            "Enabling an override makes saves temporary.",109,253,21,418,INK);
-        words("Turn overrides off and relaunch to save normally.",109,277,20,418,INK);
+            "Progression overrides make saves temporary.",109,262,21,418,INK);
+        words("Turn those off and relaunch to save normally.",109,286,20,418,INK);
     }
     const char *hint="Use Left or Right to change a setting.";
     if (menu==1 && row==UPSCALE) hint="Lower the internal resolution for faster rendering.";
@@ -132,6 +152,8 @@ static void paint(int state) {
             "Make all skills available in the test save.",
             "Off uses your saved level. Select 1 to 99.",
             "Record crashes and stalls in a separate log.",
+            PARTY_MODE_ENABLED_BY_DEFAULT?"Party Mode is enabled by default.":
+                "Allow Party Mode until you exit the game.",
             "Return to PC Settings."
         };
         hint=test_save_failed?"Unable to create the test save.":hints[row];
@@ -140,9 +162,7 @@ static void paint(int state) {
     help(save_failed?"Could not write PCSettings.ini":hint);
 }
 
-extern int pc_main_visible(void);
 void pc_book(void) {
-    static int last[10];
     // Pre-render the two book states on the UI thread. The GX thread can
     // then select the right text during the very first animated draw.
     if (!page) {
@@ -158,14 +178,19 @@ void pc_book(void) {
         pthread_mutex_unlock(&lock);
     }
     static Config saved;
-    int state=pc_paused()?(menu?8:6+focus_pause):menu?5:(pc_options_visible() || pc_child_visible())?3+focus_pc:pc_main_visible()?1+focus_quit:0;
-    int key[]={state,menu,row,capturing,family,save_failed,confirm_quit,last_pad,pc_test_session(),test_save_failed};
+    int selection=pc_main_selection();
+    int state=pc_paused()?(menu?8:6+focus_pause):menu?5:
+        (pc_options_visible() || pc_child_visible())?3+focus_pc:selection<0?0:
+        focus_quit?2:pc_main_blocked(selection)?PARTY_HELP:1;
+    int key[]={state,menu,row,capturing,family,save_failed,confirm_quit,last_pad,pc_test_session(),test_save_failed,
+               party_warning,pc_main_blocked(MAIN_PARTY)};
+    static int last[SDL_arraysize(key)];
     if (!memcmp(key,last,sizeof key) && !memcmp(&saved,&config,sizeof saved)) return;
     memcpy(last,key,sizeof key);
     saved=config;
     pthread_mutex_lock(&lock);
     mode=state;
-    if (state==2 || state==5 || state==8) {
+    if (state==2 || state==5 || state==8 || state==PARTY_HELP) {
         if (page) { paint(state); revision++; }
     }
     pthread_mutex_unlock(&lock);
@@ -341,6 +366,9 @@ int pc_scene_draw(uint64_t hash,Vertex *v,int count,int primitive) {
             if (glow) return 1;
             for (int i=0;i<4;i++) v[i].color[0][3]=1;
         }
+        // Keep both animated passes and the original cursor geometry.
+        if (pc_main_blocked((unsigned)(t*4)))
+            for (int i=0;i<4;i++) v[i].color[0][3]*=glow?.60f:.72f;
     }
     // The original 80x60 additive and 160x120 subtractive masks
     // saturate the track edges. Keep the scene restore and HUD passes.
@@ -455,10 +483,12 @@ int pc_scene_draw(uint64_t hash,Vertex *v,int count,int primitive) {
             hash==0x4a9bfa4e673584ebull || (hash==0xef56f4742fa1aaf6ull && y>50))) return 1;
     }
     if (!main_cursor && !book_drawn) return 0;
-    if (x>90 && x<172 && fabsf(y-372)<.5f && (state==2 || state==4 || state==5)) return 1;
+    if (x>90 && x<172 && fabsf(y-372)<.5f && (state==2 || state==PARTY_HELP || state==4 || state==5)) return 1;
     if (x<90 || x>170 || fabsf(y-370)>.5f) return 0;
     menu_wide=x>125;
-    if (state<2 || state>5 || (state>=3)!=book_drawn) return 0;
+    if (state==PARTY_HELP) {
+        if (book_drawn || !pc_main_blocked(main_index)) return 0;
+    } else if (state<2 || state>5 || (state>=3)!=book_drawn) return 0;
     if (state==3 || state==4) {
         if (!display_row) return 0;
         if (state==3) original(v,primitive);

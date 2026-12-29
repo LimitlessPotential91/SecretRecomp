@@ -140,7 +140,7 @@ int main(void) {
         jar = self.folder / "part0018.c"
         jar.write_text("L_800cd74c:;\ncpu.r[0] = rd8s((cpu.r[1] + 99));\n"
                        "cpu.lr = 0x800cee48u; f_8008b950();\nif (cr_bit(2)) { goto L_800ceeac; }")
-        (self.folder / "part0043.c").write_text("void f_801777b0(void) { POLL(); }")
+        (self.folder / "part0043.c").write_text("void f_801777b0(void) { POLL(); cpu.lr = 0x801777b4u; f_801795bc(); }")
         (self.folder / "part0023.c").write_text(
             "void f_800f01d0(void) { POLL(); }\n"
             "L_800f0d90:;\nL_800f0e10:;\n"
@@ -194,6 +194,7 @@ int main(void) {
         self.assertEqual((self.folder / "part0004.c").read_text().count("pc_overrides()&2"), 5)
         for name in ("part0043.c","part0023.c","part0044.c"):
             self.assertEqual((self.folder / name).read_text().count("pc_menu_audio(f_800bb7f0"), 1)
+        self.assertEqual((self.folder / "part0043.c").read_text().count("&& pc_main_blocked("), 1)
         self.assertEqual((self.folder / "part0023.c").read_text().count("if (pc_pause_move())"), 1)
         self.assertEqual((self.folder / "part0050.c").read_text().count("double_to_single(pc_carpet_axis())"), 1)
         self.assertEqual(jar.read_text().count("!pc_catapult("), 1)

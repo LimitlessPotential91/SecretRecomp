@@ -59,8 +59,13 @@ JumpAccept=J
             press("dpad_down")
             if "a9000300@00000000" not in report.read_text():
                 raise RuntimeError("Quit to Desktop did not request a cursor sound")
-            press("dpad_down")
+            # Accept on Party must leave the cursor there. Moving down
+            # should still open Options in a single step.
             press("dpad_right")
+            press("b", 1)
+            if "a9002a00@801777d0" in report.read_text():
+                raise RuntimeError("Disabled Party triggered the title's selection cue")
+            press("dpad_down")
             press("b", 3)
             if ",Options," not in report.read_text():
                 raise RuntimeError("Options did not open")
@@ -78,9 +83,17 @@ JumpAccept=J
             for i in range(7):
                 press("dpad_up", .27)
             press("b")
-            # Wrap through Return to Crash and Hang Logging. Enabling it
-            # alone must keep the normal game save active.
+            # Wrap through Return to Party. Cancel the warning, then enable
+            # and disable it. Neither action should start a progression test.
             press("dpad_up")
+            press("dpad_up")
+            press("b")
+            press("a")
+            press("dpad_right")
+            press("b")
+            press("b")
+            # Move up to Crash and Hang Logging. Enabling it
+            # alone must keep the normal game save active.
             press("dpad_up")
             press("b")
             diagnostic = next((work / ".config/SecretRecomp").glob("diagnostic-*.log"))
@@ -89,9 +102,15 @@ JumpAccept=J
             press("b")
             if "Diagnostic logging stopped" not in diagnostic.read_text(errors="replace"):
                 raise RuntimeError("Diagnostics did not stop immediately")
+            # Enable Party for the final entry check before wrapping to
+            # the progression overrides. Party alone must leave saves live.
             press("dpad_down")
-            press("dpad_down")
-            press("dpad_down")
+            press("b")
+            press("b")
+            if list((work / "saves").glob(".test-*")):
+                raise RuntimeError("Party unexpectedly isolated normal progression")
+            for _ in range(3):
+                press("dpad_down")
             press("b")
             press("dpad_down")
             press("b")
@@ -106,6 +125,8 @@ JumpAccept=J
             config = ConfigParser(interpolation=None)
             config.read(ini)
             pc = config["PCSettings"]
+            if any("party" in key.lower() for key in pc):
+                raise RuntimeError("Party override leaked into settings")
             if "UIPosition" in pc or pc["CrashHangLogging"] != "Off" or pc["FrameRateLimit"] != "60" or pc["VSync"] != "On":
                 raise RuntimeError("Settings were not reordered and saved")
             if (pc["AllMissionsUnlocked"],pc["AllSkillsUnlocked"],pc["SonicLevelOverride"]) != ("On","On","99"):
@@ -115,7 +136,13 @@ JumpAccept=J
             expected = dict(Jump="y", Brake="x", DashHomingAttack="righttrigger+", SwingDown="righttrigger+")
             if any(config["Gamepad"][k] != v for k, v in expected.items()) or config["KeyboardMouse"]["Jump"] != "J":
                 raise RuntimeError("Bindings changed during migration")
-            print("Verified fixed input, Options, VSync, FPS, debug overrides, save isolation and binding migration")
+            press("a", 2.5)
+            press("dpad_up")
+            before = report.read_text().count("a9002a00@801777d0")
+            press("b", 2)
+            if report.read_text().count("a9002a00@801777d0") != before + 1:
+                raise RuntimeError("Confirmed Party did not trigger the main-menu selection cue")
+            print("Verified Party access, fixed input, Options, VSync, FPS, debug overrides, save isolation and binding migration")
         finally:
             if proc.poll() is None:
                 proc.terminate()

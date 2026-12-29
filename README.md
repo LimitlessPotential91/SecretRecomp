@@ -27,7 +27,7 @@ Secret Recomp is currently in active development. Bugs, crashes, graphical issue
 | Game mode | Testing status |
 |---|---|
 | Story Mode | 🟡 Runs — full playthrough not yet completed |
-| Party Mode | ⚪ Untested |
+| Party Mode | Disabled by default. Experimental access only. |
 
 The ability to launch the game or enter a game mode does not guarantee full compatibility or completion. Further testing is required before either platform or game mode can be considered fully supported.
 
@@ -137,6 +137,14 @@ Optional gyro mode requires an SDL controller and driver that expose motion sens
 - **Debug Menu → Crash and Hang Logging** creates a separate `diagnostic-*.log` in the same folder. Enable it before reproducing the problem. It records faults, frame counts, progression overrides and the steps through goal acceptance, results music, XP, pause and resume. An `Archive DVD callback` entry shows the read result in bytes or a negative error code. Check for private paths before sharing the log. This option works independently of Performance Logging and does not change saving.
 - The watchdog records the display and graphics stages after a second without frames. It flags a possible hang after five seconds without frames or without progress through a monitored automatic transition. It ignores time spent waiting for player input. When the game next polls, the log can also include thread stacks, interrupts, queued replies and audio buffer statistics. Long loads can trigger warnings. The watchdog records recovery and never advances the game itself.
 - See [PROGRESS.md](PROGRESS.md) for known limitations.
+
+## Experimental Party Mode
+
+Party stays on the main menu with a dimmed label. Selecting it shows an availability notice. Windows and Linux releases and pre-releases use the same default.
+
+For this session, open **Options → PC Settings → Debug Menu → Enable Experimental Party Mode**. Read the warning and choose Accept to enable or Back to cancel. Return to the main menu and select Party as usual. Party Mode is unsupported and may crash or softlock. Switch the option off to block entry again. Restarting clears the override. It does not change PCSettings.ini, unlock content or activate temporary progression saves.
+
+Developers can change `PARTY_MODE_ENABLED_BY_DEFAULT` in `src/pc.h` from `0` to `1` and rebuild the executable and title library together. The Debug Menu and main menu share `pc_main_blocked` in `src/pc.c`. The title integration in `integrate.py` checks the live selection before accepting it.
 
 ## Testing missions and abilities
 

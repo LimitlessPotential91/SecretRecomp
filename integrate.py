@@ -115,6 +115,11 @@ def patch_title(folder):
         # Service UI cues from the active title thread, including when the
         # native cursor hasn't moved. Pause has a separate audio group.
         ("part0043.c", "void f_801777b0(void) { POLL();", audio + "0);"),
+        # All main-menu input converges on this accept predicate. Use the
+        # same live selection as the transition immediately following it.
+        ("part0043.c", "cpu.lr = 0x801777b4u; f_801795bc();",
+         " extern int pc_main_blocked(unsigned);"
+         " if (cpu.r[3] && pc_main_blocked(rd32(cpu.r[13]-18608))) cpu.r[3]=0;"),
         ("part0023.c", "void f_800f0f10(void) { POLL();", audio + "1);"),
         ("part0044.c", "cpu.lr = 0x8017f5e0u; f_801795bc();", audio + "0);"),
         # Run the normal pause transition (including its sound and flame

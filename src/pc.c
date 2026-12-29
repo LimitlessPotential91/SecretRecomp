@@ -277,7 +277,14 @@ int pc_child_visible(void) {
     int page=native_page();
     return page>=TEXT_PAGE && page<=SOUND_PAGE;
 }
-int pc_main_visible(void) { return native_page()==MAIN_PAGE; }
+int pc_main_selection(void) { return native_page()==MAIN_PAGE?native_index(MAIN_PAGE):-1; }
+
+// Shared by the title's accept predicate and the GX menu. Never serialized.
+static _Atomic int experimental_party;
+int party_warning;
+int pc_main_blocked(unsigned index) {
+    return index==MAIN_PARTY && !PARTY_MODE_ENABLED_BY_DEFAULT && !experimental_party;
+}
 int pc_paused(void) { return native_page()==PAUSE_PAGE; }
 int pc_in_game(void) { return pc_gameplay() && native_page()==NATIVE_NONE && !menu; }
 void pc_options_row(int index) {
@@ -288,10 +295,10 @@ void pc_options_row(int index) {
 static void close_menu(void) {
     save();
     if (save_failed) return;
-    menu=capturing=0;
+    menu=capturing=party_warning=0;
     suppress=SDL_GetTicks()+180;
 }
-int rows(void) { return menu==DEBUG_PAGE?SETTINGS-LOGGING+1:menu==BOOK?(int)SDL_arraysize(options):ACTIONS; }
+int rows(void) { return menu==DEBUG_PAGE?DEBUG_RETURN_ROW+1:menu==BOOK?(int)SDL_arraysize(options):ACTIONS; }
 int first_row(void) {
     scroll=SDL_clamp(scroll,SDL_max(0,row-8),SDL_min(row,SDL_max(0,rows()-9)));
     return scroll;
@@ -327,6 +334,14 @@ void pc_menu_audio(GuestFunction play,int pause) {
 }
 
 static void navigate(int key) {
+    if (party_warning) {
+        if (key==K(RETURN) || key==K(ESCAPE)) {
+            experimental_party=key==K(RETURN);
+            party_warning=0;
+            queued_sound=experimental_party?SELECT_SOUND:BACK_SOUND;
+        }
+        return;
+    }
     int old_row=row, old_menu=menu;
     if (key==K(ESCAPE)) {
         if (menu==BOOK) close_menu();
@@ -339,7 +354,11 @@ static void navigate(int key) {
     } else if (key==K(LEFT) || key==K(RIGHT) || key==K(RETURN)) {
         if (menu==DEBUG_PAGE) {
             int i=LOGGING+row;
-            if (i==SETTINGS) navigate(K(ESCAPE));
+            if (row==DEBUG_RETURN_ROW) navigate(K(ESCAPE));
+            else if (row==PARTY_ROW) {
+                if (experimental_party) experimental_party=0;
+                else if (pc_main_blocked(MAIN_PARTY)) party_warning=1;
+            }
             else {
                 int delta=key==K(LEFT)?-1:1;
                 config.option[i]=(config.option[i]+delta+counts[i])%counts[i];
@@ -406,6 +425,11 @@ static void point_at(float x,float y,int pressed) {
     if (pc_wide()) x=320+(x-320)*4/3;
     int page=native_page(), item=-1;
     if (menu) {
+        if (party_warning) {
+            if (pressed && x>=92 && x<551 && y>=267 && y<289)
+                navigate(x<320?K(ESCAPE):K(RETURN));
+            return;
+        }
         if (x>=90 && x<552 && y>=84 && y<309) {
             item=first_row()+(int)((y-84)/25);
             if (item<rows()) {
