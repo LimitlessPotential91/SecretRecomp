@@ -30,6 +30,13 @@ For every development task
 - Follow LEGAL.md. Review the proposed changes and run the repository and package checks. Inspect final contents independently of filenames. Apply the same requirements to stable releases, pre-releases and public launcher updates.
 - Flag unresolved concerns and missing evidence in PROGRESS.md. Block publication while material copyright or licensing risks remain. Do not waive the checks, infer permission from possession, treat a disclaimer as clearance or guarantee legal safety.
 
+## Launcher and release safeguards
+
+- Keep normal setup graphical on Windows and Linux. Validate local input before acquiring tools. Preserve automatic private setup on Atomic Linux and never bypass installation consent or package verification.
+- Keep legacy image handling outside both launcher payloads and the corresponding source bundle. Review the pinned engine file set and all indirect downloads. Do not add disc utilities or supply keys. Reopening a compatible build must allow Play without rebuilding. Keep warm-up optional.
+- Exercise cancellation, failed upgrades and recovery in disposable installations. Preserve original game files and user data. Check both compiled launchers, nested payloads, both source companions and SHA256SUMS against the exact commit before any upload. Record native and compatibility-layer results separately.
+- Verify historical withdrawal independently of the tag list. Keep a withdrawal record without secrets. Do not delete refs or rewrite history as a side effect of retiring release assets.
+
 ## Progress Persistence and Session Recovery
 
 To minimise lost progress and unnecessary repeated AI usage:

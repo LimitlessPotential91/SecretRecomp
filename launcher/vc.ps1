@@ -6,7 +6,7 @@ try {
     if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation,') {
         throw 'Invalid Microsoft runtime signature'
     }
-    $p=Start-Process -FilePath $installer -ArgumentList '/install','/passive','/norestart' -Wait -PassThru
+    $p=Start-Process -FilePath $installer -ArgumentList '/install','/norestart' -Wait -PassThru
     if ($p.ExitCode -notin 0,3010) { throw ('Microsoft runtime setup failed '+$p.ExitCode) }
 } finally {
     Remove-Item -LiteralPath $installer -Force -ErrorAction SilentlyContinue

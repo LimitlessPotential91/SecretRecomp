@@ -1,12 +1,11 @@
 import json
 from pathlib import Path
+from hashlib import sha256
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
 from zipfile import ZipFile
 
-import builder
 from launcher import compliance, fetch, package
 
 
@@ -70,7 +69,9 @@ class ComplianceTests(unittest.TestCase):
 
     def test_interpreter_exclusions(self):
         from tarfile import TarInfo
-        for path in ("Lib/ensurepip/_bundled/pip.whl", "lib/python3.12/site-packages/pip/main.py",
+        for path in ("tcl/tk8.6/images/logo.eps", "lib/tcl9.0/cookiejar0.2/public_suffix_list.dat.gz",
+                     "lib/tk9.0/images/logo.gif", "libs/python312.lib", "share/terminfo/x/xterm",
+                     "Lib/ensurepip/_bundled/pip.whl", "lib/python3.12/site-packages/pip/main.py",
                      "lib/python3.12/lib-dynload/_dbm.cpython-312.so", "vcruntime140_1.dll"):
             self.assertFalse(package.private_python(TarInfo("python/" + path)))
         self.assertTrue(package.private_python(TarInfo("python/Lib/tkinter/__init__.py")))
@@ -105,14 +106,18 @@ class ComplianceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             package.compare(candidate, clean)
 
-    def test_local_rebuild_needs_supported_dol_and_skips_disc_tools(self):
-        with patch.object(builder, "DISC", self.root), patch.object(builder, "prepare") as prepare, \
-                patch.object(builder, "compile_game") as compile_game, patch.object(builder.deps, "check_disc") as disc:
-            with self.assertRaises(ValueError):
-                builder.build(None, auto=True)
-            prepare.assert_not_called()
-            with patch.object(builder, "check_game") as check:
-                builder.build(None, auto=True)
-                check.assert_called_with(self.root)
-            compile_game.assert_called_once()
-            disc.assert_not_called()
+    def test_no_legacy_setup_or_checkout_in_packages(self):
+        files = compliance.source_files()
+        self.assertTrue(compliance.REPOSITORY_ONLY.isdisjoint(files))
+        for name in ("builder.py", "installation.py", "dependencies.py", "launcher/AppRun", "launcher/windows.c"):
+            for marker in (b"DolphinTool", b"nodtool", b"extract_disc", b"legacy_disc", b"git fetch"):
+                self.assertNotIn(marker, files[name])
+        self.assertFalse(any("tools/" in name for name in json.loads(files[compliance.ENGINE])))
+
+    def test_checksums_include_both_launchers_and_both_companions(self):
+        names = sorted((package.EXE, package.IMAGE, package.SOURCE, package.RELINK))
+        for name in names:
+            (self.root / name).write_bytes(name.encode())
+        package.checksums(self.root)
+        self.assertEqual((self.root / "SHA256SUMS").read_text().splitlines(),
+                         [f"{sha256(name.encode()).hexdigest()}  {name}" for name in names])

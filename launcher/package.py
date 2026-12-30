@@ -21,7 +21,7 @@ else:
 ROOT = fetch.ROOT
 OUT = ROOT / ".local/candidates"
 EXE = "SecretRecompLauncher.exe"
-IMAGE = "SecretRecompLauncher.Appimage"
+IMAGE = "SecretRecompLauncher.AppImage"
 SOURCE = "SecretRecomp-source.zip"
 RELINK = "SecretRecomp-runtime-source.zip"
 DESKTOP = b"[Desktop Entry]\nType=Application\nName=SecretRecomp\nExec=AppRun\nIcon=secret\nCategories=Game;\n"
@@ -46,10 +46,12 @@ def private_python(member):
     # These modules are unused by the builder. In particular, _dbm embeds
     # Berkeley DB and ensurepip carries a second copy of the pip wheel.
     p = Path(member.name)
-    if set(p.parts) & {"__pycache__", "ensurepip", "site-packages", "idlelib", "turtledemo",
+    if set(p.parts) & {"include", "libs", "share", "pkgconfig", "images", "cookiejar0.2",
+                       "__pycache__", "ensurepip", "site-packages", "idlelib", "turtledemo",
                        "itcl4.3.9", "thread3.0.7", "tix8.4.3", "demos", "venv"}:
         return False
-    return not p.name.startswith(("_dbm.", "pip", "idle3", "vcruntime140"))
+    return not (p.name.startswith(("_dbm.", "pip", "idle3", "vcruntime140"))
+                or p.suffix in {".lib", ".a", ".whl", ".pyc"})
 
 
 def tree(folder):
@@ -144,6 +146,12 @@ def build(work, dest, files):
     compliance.require(tree(extracted) == tree(app), "AppImage contents differ")
 
 
+def checksums(dest):
+    names = sorted([EXE, IMAGE, RELINK, SOURCE])
+    lines = [f"{sha256((dest / name).read_bytes()).hexdigest()}  {name}\n" for name in names]
+    (dest / "SHA256SUMS").write_text("".join(lines), encoding="ascii")
+
+
 def compare(candidate, expected):
     actual = {p.name for p in candidate.iterdir()}
     compliance.require(actual == {p.name for p in expected.iterdir()}, "Unexpected or missing release files")
@@ -167,6 +175,7 @@ def main():
         dest = work / "artifacts"
         dest.mkdir()
         build(work, dest, files)
+        checksums(dest)
         if args.check or args.release:
             compare(args.check or args.release, dest)
             if args.release:
@@ -177,7 +186,7 @@ def main():
                                "Unexpected candidate directory contents")
             for item in dest.iterdir():
                 item.replace(OUT / item.name)
-            compliance.require({p.name for p in OUT.iterdir()} == {EXE, IMAGE, SOURCE, RELINK},
+            compliance.require({p.name for p in OUT.iterdir()} == {EXE, IMAGE, SOURCE, RELINK, "SHA256SUMS"},
                                "Unexpected or missing release files")
             print(f"Private candidates only: {OUT}")
     print("Checked source, Windows, Linux and runtime source packages.")

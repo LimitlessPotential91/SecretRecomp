@@ -1,10 +1,10 @@
 # Secret Recomp
 
-An experimental native Windows and Linux port for **Sonic and the Secret Rings, USA, revision 0**. The builder accepts a local Wii **RVZ or ISO** with disc ID `RSRE8P`. SecretRecomp is unofficial and is not affiliated with or endorsed by SEGA or Nintendo.
+**0.2.8-alpha · Private test build · Publication on hold**
 
-**Use only your own lawfully obtained game data and only where you have authority for the steps involved.** Owning a disc alone may not permit imaging, extraction, decryption, modification or recompilation. You are responsible for checking applicable law and licence terms. The builder translates the game locally. It does not supply the game or grant rights to it.
+An experimental native Windows and Linux port for **Sonic and the Secret Rings, USA, revision 0** (RSRE8P). SecretRecomp is unofficial and is not affiliated with or endorsed by SEGA or Nintendo.
 
-**Publication is on hold.** The [UK legal audit and release findings](LEGAL.md) identify unresolved questions about full translation, disc protection and prior packages. Automatic disc setup can obtain third-party tools containing Wii key material. Read the audit before use. Do not upload images, extracted files, generated code, built games, keys, saves or caches, including in issue attachments. Review logs for private information.
+Use only your own legally obtained game data and only where you have authority to copy, extract and translate it. Owning a disc alone may not permit those steps. SecretRecomp supplies no game data or rights to the game. Read the [UK copyright review and publication blockers](LEGAL.md) before use. Disc protection, local translation, historical distribution and some component rights remain unresolved.
 
 > [!NOTE]
 > **AI-Assisted Development Disclaimer**
@@ -37,67 +37,43 @@ The ability to launch the game or enter a game mode does not guarantee full comp
 
 Bug reports and compatibility feedback are welcome through the GitHub Issues section.
 
-## Installation and building
+## Getting started
 
-### Single-file launchers
+**There is no cleared 0.2.8-alpha download.** Check [GitHub Releases](https://github.com/LimitlessPotential91/SecretRecomp/releases) for a future reviewed **Pre-release**. Do not use old downloads. The nine previous pre-releases and their 17 assets were withdrawn on 30 December 2026 as a precaution during the licensing review. See the [withdrawal record](LEGAL.md#withdrawal-status) for the verified status. This precaution implies no legal finding.
 
-The following describes running a locally built launcher. Published alphas predate the audit and some carry older code than their tags. You need an x86-64 CPU with AVX2, BMI and FMA, a working graphics driver, internet for setup and about 15 GB of free space for the first build. Supply your own USA revision 0 RVZ or ISO. No disc data is uploaded.
+The instructions below describe the new launcher. Allow about 15 GB of free space in your account in addition to your input folder. Use an x86-64 PC with AVX2, BMI and FMA, working graphics drivers and internet for initial setup. Python and the graphical interface are included. Your game stays on your computer.
 
-- **Windows 10 or 11 x64** — open `SecretRecompLauncher.exe`. The launcher uses Windows PowerShell and extracts Python and Tk to local app data. If the system lacks the VC runtime it first offers to install Microsoft's signed redistributable. The launcher is unsigned. Only run a copy from a source you trust.
-- **Linux x86-64** — mark `SecretRecompLauncher.Appimage` executable in file properties or run `chmod +x SecretRecompLauncher.Appimage`, then open it. If FUSE is unavailable, use `./SecretRecompLauncher.Appimage --appimage-extract-and-run`. A graphical session with X11 or XWayland is required for Tk.
+### Windows
 
-For disc setup, choose **Browse**, select the image and press **Build Game**. Allow the dependency installation prompts. The first build can take several minutes. Press **Play** when it finishes. On later launches, use **Play** directly. Close the game before rebuilding. Keep the launcher open while building.
+1. When available, download **SecretRecompLauncher.exe** from the reviewed pre-release. Use Windows 10 or 11 x64. Keep the launcher somewhere you can find again.
+2. Double-click it. The launcher uses Windows PowerShell to unpack its own files. If the Microsoft Visual C++ runtime is missing, review the prompt and Microsoft's installer. Windows may request administrator approval. The launcher is unsigned. Verify its origin and respect Windows security warnings.
+3. Follow **Prepare your game** below. Setup uses a private MSYS2 compiler installation. A clean first run on native Windows still needs testing.
 
-For a supported extraction already in the launcher's private `build/game`, choose **Rebuild from local files** after updating. This validates `sys/main.dol` and skips DolphinTool and nodtool. Only use a complete, authorised extraction. Other build tools and the runtime source may still be downloaded. For a new disc image use **Build Game**. **Play** starts the previously built game. Source users can run `python3 builder.py --rebuild` on Linux or `Builder.bat --rebuild` on Windows to reuse the extracted files.
+### Linux
 
-The launchers keep game files and tools in a writable per-user directory. On Windows this is `%LOCALAPPDATA%\SecretRecomp`. On Linux it is `$XDG_DATA_HOME/SecretRecomp` or `~/.local/share/SecretRecomp`. The executable is inside `build` and the build log is in `.local/build.log`. The source builder uses the project directory instead. Moving the launcher does not move the game.
+1. When available, download **SecretRecompLauncher.AppImage** for x86-64 Linux. In your file manager, right-click the file, open **Properties → Permissions** and allow execution as a program. The optional terminal equivalent is `chmod +x SecretRecompLauncher.AppImage`.
+2. Double-click the file and choose **Run**. A graphical session with X11 or XWayland is required. If FUSE is unavailable, the optional fallback is `./SecretRecompLauncher.AppImage --appimage-extract-and-run` in the download folder.
+3. Follow **Prepare your game** below. On Bazzite and other Fedora Atomic systems the launcher uses DNF and RPM signature checks to install development files in your account. The host needs RPM extraction tools, system headers, compiler support libraries, graphics and audio runtimes. On writable Fedora, Debian-family or Arch systems missing packages may require a PolicyKit prompt. Review the requested changes. Distribution repositories need compatible packages, including SDL 3.2 or later. Graphics drivers remain a system requirement.
 
-Windows setup uses a private MSYS2 installation by default. It downloads a checksum-pinned MSYS2 base and runs pacman to install the CLANG64 tools. It also checks the Microsoft Visual C++ x64 runtime required by DolphinTool and requests installation of the Microsoft-signed redistributable if needed. Windows may request administrator approval.
+### Prepare your game
 
-Linux setup uses APT, DNF or pacman with PolicyKit approval for missing system packages. Your distribution must provide SDL3 development packages and a compatible toolchain. On Fedora Atomic desktops such as Bazzite it uses DNF, RPM signature checks and cpio to extract development packages privately. This path expects the host compiler support libraries, system headers, graphics and sound runtimes. On unsupported distributions use the manual setup below. The launcher cannot install graphics drivers.
+1. Have a complete, authorised, unmodified **extracted** copy of the US game, revision 0. Open its folder in your file manager. You should see **sys**, **files** and **tmd.bin** together. Use the folder containing all three. Avoid shortcuts, linked files and extra files inside **files**.
+2. Select **Browse**, choose that folder, then **Build Game**. The new launcher cannot open an ISO or RVZ. The historical image route fetched tools with unresolved disc protection and key-handling concerns. If all you have is an image, setup cannot proceed here. Only use an extraction you are authorised to possess and use. Never send us your game.
+3. Wait for setup. It checks the region, revision, program and game contents, makes a private copy, prepares missing build tools, verifies the required runtime and translator files and compiles the game locally. Extraction has already happened before this step. The initial copy and compilation can take several minutes. Counts show progress within the current step.
+4. Select **Play**. Later, reopen the launcher and select **Play** directly. Routine play uses the installed build and does not trigger a download or rebuild. Keep your private game folder, saves, settings and shader caches in place.
 
-### Optional Vulkan warm-up
+**Updating** — close the game and open the newer verified launcher using the same account. Choose **Rebuild from local files** once to apply changes. It reuses the installed game folder. Keep a backup of your saves and settings. A second folder cannot overwrite an existing installation.
 
-After **Build Game**, close the game and select **Warm up Vulkan** on Windows or Linux. Watch the progress for each stage, then select **Play**. You can skip warm-up and play directly. The source equivalent is `python3 builder.py --warmup` or `Builder.bat --warmup`.
+**Optional Vulkan warm-up** — with the game closed, select **Warm up Vulkan**, then **Play**. You may skip this entirely. Warm-up prepares built-in pipelines and known effects from earlier play. New effects can still cause delays. **Cancel warm-up** stops the worker without replacing a complete cache. A failed warm-up offers a one-time launch without shader caching. OpenGL prepares its programs during play.
 
-On a new installation this prepares the built-in clear and presentation shaders and their pipelines. After you play, it can also prepare effects that the game has recorded locally. This is especially useful after a renderer or driver update. Unknown effects and new combinations of settings can still cause work during gameplay. OpenGL prepares known programs in its own context when you play.
+### Help and diagnostics
 
-**Cancel warm-up** or close the launcher to stop. The worker leaves saves and settings alone and replaces the cache only after writing a complete snapshot. If it fails, see `.local/warmup.log` in the installation folder. The launcher offers to play once with shader caching disabled. This can increase first-use delays. A Vulkan driver problem may still require switching to OpenGL.
-
-Normal play also saves new shader and pipeline data. Compatible snapshots in `build/shader-cache` are reused automatically. The game, renderer, GPU, driver and Vulkan cache identifier must match. Keep the local shader history under `build/title-data` for rebuilding after changes. An unchanged completed warm-up can return immediately. Vulkan still creates live device objects when you play.
-
-### Windows source installation
-
-1. Extract `SecretRecomp-source.zip` to a writable directory. Install [MSYS2](https://www.msys2.org/) in `C:\msys64` or set the Windows environment variable `MSYS2_ROOT` to the installation folder. Use a current, fully updated installation. If pacman asks to close the terminal during a system update, reopen the CLANG64 shell and finish the update.
-2. Open **MSYS2 CLANG64** and paste this single package command. It includes Git, Python, Tcl/Tk, the compiler, linker, LLVM utilities, CMake, Ninja, the graphics libraries and 7-Zip.
-
-```sh
-pacman -S --needed git mingw-w64-clang-x86_64-{python,tk,clang,llvm,llvm-tools,lld,winpthreads,cmake,ninja,sdl3,sdl3-ttf,glfw,vulkan-headers,vulkan-loader,shaderc,7zip}
-```
-
-3. Double-click **Builder.bat** from the source folder. Select your image and press **Build Game**. The builder will fetch DolphinTool from the [official Dolphin distribution](https://dolphin-emu.org/download/) and the pinned nodtool extractor separately. To supply DolphinTool yourself, keep it with its support files and add its directory to PATH. For manual command-line builds install the [Visual C++ x64 runtime](https://aka.ms/vs/17/release/vc_redist.x64.exe) if needed.
-4. Use **Play** or open `build\SecretRings.exe`. Keep `title.dll`, the copied CLANG64 DLLs and the game directory beside the executable. If the compiler reports missing Vulkan portability types, rebuild from the updated builder so it regenerates Ninja flags. CLANG64 supplies its own Vulkan headers and loader.
-
-### Linux source installation
-
-Use Python 3.10+ with Tk, Git, Clang, Ninja, CMake, GLFW, SDL 3.2+, SDL3_ttf, Vulkan headers and loader, Shaderc, OpenGL, BlueZ and ALSA development files. On writable Fedora systems run
-
-```sh
-sudo dnf install python3-tkinter git gcc clang ninja-build cmake glfw-devel SDL3-devel SDL3_ttf liberation-serif-fonts vulkan-headers vulkan-loader-devel libshaderc-devel libglvnd-devel bluez-libs-devel alsa-lib-devel
-./Builder.sh
-```
-
-### Command line
-
-Use `python3` on Linux or `Builder.bat` in place of `python3 builder.py` on Windows. Add `--setup` to install missing dependencies. Source CLI builds without this flag use installed system packages. An image build can still fetch Wii Recomp and nodtool. Existing Linux setups can still extract with nodtool alone.
-
-```sh
-python3 builder.py --setup "/path/to/game.rvz"
-python3 builder.py --setup "/path/to/game.iso"
-python3 builder.py --rebuild
-```
-
-The builder uses [Wii Recomp](https://github.com/Zontex/wii-recomp/tree/b4ffa87a4efb188340b9a4d87008ef670b576adc), checks the disc header with DolphinTool and uses [nodtool](https://github.com/encounter/nod) to validate and extract the game partition. Rebuilding uses the previously extracted files.
+- **Invalid game** — check the folder level, region and revision. A changed or incomplete file can fail verification. Keep unrelated files outside the game tree. Do not rename images or change the checks.
+- **Interrupted setup** — select **Cancel build** and wait for the active operation to finish. Reopen and retry after a crash. The launcher rolls back interrupted installation moves. Use **Rebuild from local files** if the private game folder already exists. For a damaged installation, close the game and move only the damaged `build/game` folder somewhere safe before selecting a complete replacement.
+- **Setup failed** — check the internet connection, available space and permission prompts. A checksum failure prevents use of that download. Retry later or report it. Avoid bypassing security checks. If a Windows update stops, wait for the installer to exit before retrying. Report persistent signature failures or a stalled update with the last step shown. Never turn off package signature checks.
+- **Game or graphics problems** — update your graphics driver, skip warm-up and check the display options below. This is an experimental build.
+- **Log locations** shows the paths. On Windows the installation is in `%LOCALAPPDATA%\SecretRecomp`. On Linux it is in `$XDG_DATA_HOME/SecretRecomp` or `~/.local/share/SecretRecomp`. Hidden directories may require showing hidden files. Look for `.local/build.log` and `.local/warmup.log`. Your local game and settings are inside `build`.
+- [Open a GitHub Issue](https://github.com/LimitlessPotential91/SecretRecomp/issues/new) with your launcher version, OS, GPU, last successful step, steps to reproduce and the relevant error text. Remove usernames, personal paths and other sensitive details. Never attach images of the game, game files, disc images, keys, generated code, saves, caches or dumps.
 
 ## Playing the game
 
@@ -195,6 +171,18 @@ After building on Linux, run the following from the project folder with the SDL 
 cc -Isrc -I.local/sdk/usr/include -I.local/work/recomp/runtime -O2 tests/motion.c src/motion.c -lm -o .local/checkgeometry
 .local/checkgeometry
 ```
+
+## Advanced source builds
+
+The source builder runs in the project directory. Use Python 3.10+ with Tk, `Builder.sh` or `Builder.bat`. On Windows the batch file defaults to `C:\msys64` unless `MSYS2_ROOT` is set. Use the supported extracted folder as above. Automatic setup installs missing dependencies listed in [dependencies.py](dependencies.py). Source command examples follow.
+
+```sh
+python3 builder.py --setup "/path/to/extracted folder"
+python3 builder.py --rebuild
+python3 builder.py --warmup
+```
+
+Without `--setup` the source CLI expects an existing compiler and development libraries. The translator and runtime files are still checked and may be downloaded. The repository keeps the historical image adapter separately for review. Its code and tests are excluded from launcher packages and their source ZIP.
 
 ## Rebuilding the launchers
 

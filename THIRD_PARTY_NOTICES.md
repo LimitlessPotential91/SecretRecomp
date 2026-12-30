@@ -4,13 +4,13 @@
 
 The SecretRecomp integration is provided under [GNU GPL version 3 or later](LICENSE), without warranty. The GPL applies to the covered work. It does not grant rights to the commercial game, third-party marks, separately licensed components or the user's inputs. Keep existing copyright, licence, modification and warranty notices. These instructions do not add restrictions to third-party grants.
 
-SecretRecomp contributors modified the integration and launcher packaging on 30 December 2026. Changes include local hook selection, distribution checks, Python payload selection and source provisions. The source and local runtime adaptations in `integrate.py` target [Wii Recomp b4ffa87](https://github.com/Zontex/wii-recomp/tree/b4ffa87a4efb188340b9a4d87008ef670b576adc) under GPL-3.0-or-later. See the [upstream credit ledger](licenses/wii-recomp.md) for the detailed origins, including Dolphin, WiiCompiled, Hermes, Hector Martin, Treeki and Open Shop Channel contributors. The local host uses Dolphin's replacement DSP data and Droid Sans replacements, copyright 2006–2014 Google. See the [font notices and Apache licence](licenses/font-licenses.txt). Keep these credits when modifying the integration. Upstream credits describe its wider tree, including features this builder does not use.
+SecretRecomp contributors modified the integration and launcher packaging on 30 December 2026. Changes through 0.2.8-alpha include local hook selection, verified folder import, recoverable installation, selective engine downloads, distribution checks, Python payload selection and source provisions. The source and local runtime adaptations in `integrate.py` target [Wii Recomp b4ffa87](https://github.com/Zontex/wii-recomp/tree/b4ffa87a4efb188340b9a4d87008ef670b576adc) under GPL-3.0-or-later. See the [upstream credit ledger](licenses/wii-recomp.md) for the detailed origins, including Dolphin, WiiCompiled, Hermes, Hector Martin, Treeki and Open Shop Channel contributors. The local host uses Dolphin's replacement DSP data and Droid Sans replacements, copyright 2006–2014 Google. See the [font notices and Apache licence](licenses/font-licenses.txt). Keep these credits when modifying the integration. Upstream credits describe its wider tree, including features this builder does not use.
 
 ## Reading and rebuilding the launcher
 
 For any cleared binary distribution, make **SecretRecomp-source.zip** and **SecretRecomp-runtime-source.zip** available alongside both launchers at the same download location at no extra charge. Put these exact filenames and directions in the release description. Maintain availability for as long as binaries are offered. Do not substitute an unrelated tag, a later branch or an upstream homepage. These are requirements for future distribution. Older releases lack these companions.
 
-The first archive contains the project sources, including `launcher/windows.c`, the PowerShell setup source, `AppRun`, build scripts, licence texts and tests. The same files are present in the Windows executable's ZIP and the Linux SquashFS payload. Use a ZIP reader on Windows or extract a trusted AppImage with `--appimage-extract` on Linux. See [README](README.md#rebuilding-the-launchers) for the build commands. Building the launcher needs no game. General-purpose build tools are listed in [DEPENDENCIES.md](DEPENDENCIES.md).
+The first archive contains the complete launcher sources, including `launcher/windows.c`, the PowerShell setup source, `AppRun`, build scripts, licence texts and tests. The separate historical image adapter is not used or included. The same launcher sources are present in the Windows executable's ZIP and the Linux SquashFS payload. Use a ZIP reader on Windows or extract a trusted AppImage with `--appimage-extract` on Linux. See [README](README.md#rebuilding-the-launchers) for the build commands. Building the launcher needs no game. General-purpose build tools are listed in [DEPENDENCIES.md](DEPENDENCIES.md).
 
 ## Linux runtime and user relinking
 
@@ -24,9 +24,9 @@ The runtime companion contains the [AppImage runtime at fedfad5](https://github.
 ```sh
 set -eu
 podman run --rm -v "$PWD/kit:/kit:ro,Z" docker.io/library/alpine:3.21 sh /kit/relink.sh > runtime-x86_64
-offset=$(./SecretRecompLauncher.Appimage --appimage-offset)
+offset=$(./SecretRecompLauncher.AppImage --appimage-offset)
 test "$offset" -gt 0 || exit 1
-tail -c "+$((offset + 1))" SecretRecompLauncher.Appimage > payload.sqfs
+tail -c "+$((offset + 1))" SecretRecompLauncher.AppImage > payload.sqfs
 cat runtime-x86_64 payload.sqfs > modified.AppImage
 chmod +x modified.AppImage
 ./modified.AppImage --appimage-extract-and-run --help
@@ -36,6 +36,6 @@ Runtime notices cover [probonopd](licenses/runtime/appimage.txt), [Simon Peter, 
 
 ## Interpreter and Windows notices
 
-The launchers use Astral's [python-build-standalone 20261215](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215) for CPython 3.12.16. Retain [all supplied interpreter and component notices](licenses/python), including the [PSF and historical licences](licenses/python/LICENSE.cpython.txt), [Tcl](licenses/python/LICENSE.tcl.txt) and [Tk](licenses/python/Tk.txt). Files are selected from the stripped install distributions. The new packaging omits optional modules and tools including pip, ensurepip, IDLE, Berkeley DB's extension, Tcl extras and the VC redistributable DLLs. It does not patch CPython. The full upstream notice set covers some unused components too.
+The launchers use Astral's [python-build-standalone 20261215](https://github.com/astral-sh/python-build-standalone/releases/tag/20261215) for CPython 3.12.16. Retain [all supplied interpreter and component notices](licenses/python), including the [PSF and historical licences](licenses/python/LICENSE.cpython.txt), [Tcl](licenses/python/LICENSE.tcl.txt) and [Tk](licenses/python/Tk.txt). Files are selected from the stripped install distributions. The new packaging omits optional modules and tools including pip, ensurepip, IDLE, Berkeley DB's extension, Tcl extras, Tk example graphics, development headers and import libraries, terminfo, the optional cookie jar and the VC redistributable DLLs. It does not patch CPython. The full upstream notice set covers some unused components too.
 
 The Linux Tk build is based in part on the work of the [FreeType Team](https://freetype.org/). Portions of this software are copyright © The FreeType Project. All rights reserved. See its [licence](licenses/python/LICENSE.freetype.txt) and the X11, fontconfig, OpenSSL, SQLite and other texts in the same directory. The Windows launcher stub is built with [Zig](licenses/zig.txt) and its [MinGW-w64 CRT](licenses/mingw.txt). Microsoft runtime files must be installed from an authorised source under Microsoft's terms. They are excluded from the new packages.

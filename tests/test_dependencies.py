@@ -29,17 +29,9 @@ class DependencyTests(unittest.TestCase):
     def test_missing_windows_components(self):
         with patch.object(deps, "WINDOWS", True):
             missing = " ".join(deps.missing(self.root, {"PATH": str(self.root)}))
-        for label in ("git", "clang.exe", "llvm-objdump", "ld.lld", "cmake", "ninja",
+        for label in ("clang.exe", "llvm-objdump", "ld.lld", "ninja",
                       "SDL3", "GLFW", "Vulkan headers", "Vulkan loader", "Shaderc"):
             self.assertIn(label, missing)
-
-    def test_dolphin_names(self):
-        for name in deps.DOLPHIN_NAMES:
-            path = self.root / name
-            path.touch()
-            path.chmod(0o755)
-            self.assertEqual(path, deps.find_dolphin(self.root / ".local", {"PATH": ""}))
-            path.unlink()
 
     def test_bad_download(self):
         src = self.root / "download"
@@ -70,18 +62,22 @@ class DependencyTests(unittest.TestCase):
 
         def simulate(command, cwd):
             if not bash.exists():
-                bash.parent.mkdir(parents=True)
-                bash.touch()
+                unpacked = Path(command[2][2:]) / "msys64/usr/bin/bash.exe"
+                unpacked.parent.mkdir(parents=True)
+                unpacked.touch()
             else:
                 commands.append(command[-1])
 
         with patch.object(deps, "download") as fetch:
             deps.install_windows(prefix, simulate, lambda _: None)
             self.assertEqual(fetch.call_count, 3)
+            self.assertEqual(commands[0], "pacman-key --init && pacman-key --populate msys2")
+            self.assertTrue(commands[1].startswith("pacman -Syu"))
             pair = next(c for c in commands if c.startswith("pacman -U"))
             self.assertEqual(pair.count("1~1.4.370.0-1"), 2)
             self.assertNotIn("vulkan", commands[-1])
             commands.clear()
             deps.install_windows(prefix, simulate, lambda _: None)
             self.assertEqual(fetch.call_count, 3)
+            self.assertFalse(any("pacman-key" in c for c in commands))
             self.assertFalse(any("-Syu" in c or "-U" in c for c in commands))

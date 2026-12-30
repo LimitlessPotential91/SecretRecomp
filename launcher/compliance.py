@@ -7,10 +7,12 @@ import subprocess
 
 ROOT = Path(__file__).resolve().parents[1]
 REVIEW = "launcher/review.json"
+ENGINE = "launcher/engine.json"
+REPOSITORY_ONLY = {"legacy_disc.py", "tests/test_legacy_disc.py"}
 REQUIRED = {"LICENSE", "THIRD_PARTY_NOTICES.md", "DEPENDENCIES.md", "LEGAL.md", "README.md",
             "launcher/windows.c", "launcher/AppRun", "launcher/package.py", "launcher/fetch.py",
             "launcher/compliance.py", "launcher/relink.sh", "licenses/runtime/LGPL2.txt", "launcher/vc.ps1",
-            "builder.py", "dependencies.py", "integrate.py", "Builder.bat", "Builder.sh",
+            ENGINE, "installation.py", "builder.py", "dependencies.py", "integrate.py", "Builder.bat", "Builder.sh",
             ".github/workflows/compliance.yml", REVIEW}
 # Match material without storing any proprietary key values. Never log matched content.
 SENSITIVE = re.compile(
@@ -34,7 +36,7 @@ def inspect(name, data):
     path = PurePosixPath(name)
     require(name == path.as_posix() and not path.is_absolute() and ".." not in path.parts
             and "\\" not in name and ":" not in name, f"Unsafe path {name}")
-    require(name in {"LICENSE", ".gitignore", ".gitattributes", "launcher/AppRun", REVIEW}
+    require(name in {"LICENSE", ".gitignore", ".gitattributes", "launcher/AppRun", REVIEW, ENGINE}
             or path.suffix in {".c", ".h", ".comp", ".py", ".md", ".sh", ".bat", ".yml", ".ps1"}
             or (name.startswith("licenses/") and path.suffix == ".txt"), f"Unexpected file {name}")
     require(not re.search(r"(?i)(^|/)(?:build|game|generated|\.local|saves|title-data|shader-cache)(/|$)"
@@ -58,6 +60,15 @@ def source_files(root=ROOT):
             "Duplicate or case-conflicting source paths")
     require("PROGRESS.md" not in names, "Exclude development notes from packages")
     require(REQUIRED <= names, "Required legal or build files missing from manifest")
+    require(set(review["repository_only"]) == REPOSITORY_ONLY and names.isdisjoint(REPOSITORY_ONLY),
+            "Legacy code must stay out of packages")
+    for name, digest in review["repository_only"].items():
+        path = root / name
+        if path.exists():
+            require(path.is_file() and path.resolve() == path, f"Invalid repository file {name}")
+            data = path.read_bytes()
+            inspect(name, data)
+            require(sha256(data).hexdigest() == digest, f"Review legacy source {name}")
     # Check the development log in Git, but never copy it into public bundles.
     log = root / "PROGRESS.md"
     if log.exists():
@@ -65,7 +76,7 @@ def source_files(root=ROOT):
         inspect("PROGRESS.md", log.read_bytes())
     if (root / ".git").exists():
         tracked = subprocess.check_output(["git", "ls-files", "-z", "--cached"], cwd=root)
-        extra = set(tracked.decode().split("\0")[:-1]) - names - {"PROGRESS.md"}
+        extra = set(tracked.decode().split("\0")[:-1]) - names - REPOSITORY_ONLY - {"PROGRESS.md"}
         require(not extra, f"Unreviewed Git paths: {sorted(extra)}")
         # Check the actual staged contents too, even if obscured by working tree edits.
         index = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
@@ -73,7 +84,7 @@ def source_files(root=ROOT):
         for name in index:
             staged = subprocess.check_output(["git", "show", ":" + name], cwd=root)
             inspect(name, staged)
-            if name in review["locked"] or name == REVIEW:
+            if name in review["locked"] or name == REVIEW or name in REPOSITORY_ONLY:
                 require(staged == (root / name).read_bytes(), f"Staged review differs from working file {name}")
     files = {}
     for name in sorted(names):
@@ -87,6 +98,10 @@ def source_files(root=ROOT):
                     f"Review licence, provenance and dependency changes for {name}")
         files[name] = data
     require(set(review["locked"]) <= names, "Reviewed dependency or licence was dropped")
+    pins = json.loads(files[ENGINE])
+    require(pins and all(re.fullmatch(r"(?:runtime|translate)/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+", name)
+                         and ".." not in name and re.fullmatch("[a-f0-9]{64}", digest)
+                         for name, digest in pins.items()), "Invalid engine download list")
     # Also catch changes outside the known downloader and packaging scripts.
     imports = set()
     for name, data in files.items():
