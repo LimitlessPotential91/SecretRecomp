@@ -18,7 +18,7 @@ int pc_samples(void) { return wanted; }
 // A whole set is published together. At a slower refresh rate skip evenly
 // through it instead of starting again after showing only the first half.
 int pc_choose_sample(int count,int *shown,uint64_t *first,uint64_t arrival,uint64_t now) {
-    if (!count || *shown>=count || !pc_samples() || !pc_in_game()) return 0;
+    if (!count || *shown>=count || !pc_samples() || (!pc_in_game() && !pc_ui_scene())) return 0;
     // With Unlimited the first poll may already be partway through a
     // slot. Starting its clock there repeats the first view and can lose
     // the native endpoint before the next set arrives. Capped modes
@@ -49,7 +49,7 @@ typedef struct {
         GxClear clear;
         struct { GxTexture *texture; GxSampling sampling; } bind;
         struct { GxTexture *texture; GxRectangle from; int w,h,smooth; GxChannels channels; } copy;
-        struct { int count,unchanged,mesh,start,skin,sprite; unsigned maps; uint64_t view_rows; } draw;
+        struct { int count,unchanged,mesh,start,skin,sprite,ui; unsigned maps; uint64_t view_rows; } draw;
         struct { int bytes,poses; } block;
     };
     unsigned char data[];
@@ -89,7 +89,17 @@ typedef struct {
     Matrix matrix;
     int count;
 } Sprite;
+// Native menus submit already placed strips in a shared orthographic
+// view. A repeated atlas region is ambiguous, so leave all copies alone.
+enum { UI_SLOTS=512 };
 typedef struct {
+    unsigned key;
+    int duplicate,previous;
+    float xy[4][2],alpha[4];
+} UiQuad;
+typedef struct {
+    int page;
+    UiQuad ui[UI_SLOTS];
     // Slot zero is the optional glow. Its disappearance must not shift
     // the ring, quadrants, centre dot or four arrows by one draw.
     struct { unsigned key; float xy[4][2]; } target[11];
@@ -158,12 +168,81 @@ static unsigned shadow_maps;
 static int pose_at[64];
 extern TevKey gx_last_tev;
 static uint64_t material;
+static unsigned piece;
+void pc_menu_piece(unsigned id) { piece=id; }
 static Vertex scratch[SKIN_VERTICES];
 static Position local_delta[MESHES][MESH_VERTICES];
 
 void pc_draw_material(uint64_t hash) {
+    piece=0;
     material=hash;
     is_player=material==0xe142ac0ace6df3b2ull || material==0x39de246caa9afd4eull;
+}
+
+// Distinct regions may share a bucket. Probe both frames independently
+// so a change in submission order cannot break one half of a cursor.
+static int ui_slot(const History *frame,unsigned key) {
+    int id=1+(key^(key>>16))%(UI_SLOTS-1);
+    for (int n=1;n<UI_SLOTS;n++) {
+        unsigned found=frame->ui[id].key;
+        if (!found || found==key) return id;
+        if (++id==UI_SLOTS) id=1;
+    }
+    return 0;
+}
+
+// Key by artwork, pass and transform, not by draw order or selection.
+// Keep atlas changes discrete unless the caller identifies the emitter.
+static int ui_draw(const Vertex *v) {
+    if (!material && !piece) return 0;
+    unsigned key=mix(2166136261u,&gx.bp[0x41]);
+    key=mix(key,&piece);
+    int row=v->matrix[VERTEX_MATRIX_POSITION];
+    for (int i=0;i<12;i++) key=mix(key,&gx.xf[row*4+i]);
+    for (int i=0;i<6;i++) key=mix(key,&gx.xf[0x1020+i]);
+    if (!piece) {
+        key=mix(mix(key,&material),(const char *)&material+4);
+        for (int i=0;i<4;i++) for (int j=0;j<2;j++) key=mix(key,&v[i].uv[0][j]);
+    }
+    for (int i=1;i<4;i++) if (v[i].matrix[VERTEX_MATRIX_POSITION]!=row) return 0;
+    int id=ui_slot(scene,key);
+    if (!key || !id) return 0;
+    UiQuad *q=scene->ui+id;
+    if (q->key) { q->duplicate=1; return 0; }
+    q->key=key;
+    q->previous=ui_slot(past,key);
+    for (int i=0;i<4;i++) {
+        memcpy(q->xy[i],v[i].position,sizeof q->xy[i]);
+        q->alpha[i]=v[i].color[0][3];
+    }
+    return id;
+}
+
+static int ui_pair(int id) {
+    const UiQuad *b=&scene->ui[id],*a=&past->ui[b->previous];
+    return b->key && a->key==b->key && !a->duplicate && !b->duplicate;
+}
+
+static int ui_moving(void) {
+    if (scene->page!=pc_ui_scene() || scene->page!=past->page) return 0;
+    for (int i=1;i<UI_SLOTS;i++) {
+        if (!ui_pair(i)) continue;
+        const UiQuad *q=&scene->ui[i],*old=&past->ui[q->previous];
+        if (memcmp(q->xy,old->xy,sizeof q->xy) || memcmp(q->alpha,old->alpha,sizeof q->alpha))
+            return 1;
+    }
+    return 0;
+}
+
+static void ui_sample(const Vertex *v,int id,float phase) {
+    const UiQuad *b=&scene->ui[id],*a=&past->ui[b->previous];
+    memcpy(scratch,v,4*sizeof *v);
+    for (int i=0;i<4;i++) {
+        for (int j=0;j<2;j++)
+            scratch[i].position[j]=a->xy[i][j]+phase*(b->xy[i][j]-a->xy[i][j]);
+        scratch[i].color[0][3]=a->alpha[i]+phase*(b->alpha[i]-a->alpha[i]);
+    }
+    gx_reserved=scratch;
 }
 
 static int local_motion(const Matrix *m,const float *q,const float *o,Position *delta) {
@@ -658,8 +737,13 @@ static void draw(int primitive,int count) {
     c->draw.unchanged=gx_draw_unchanged;
     memcpy(c->data,vertices,bytes);
     c->draw.start=c->draw.skin=-1;
-    c->draw.sprite=0;
+    c->draw.ui=c->draw.sprite=0;
     if (native_batch) return;
+    if (scene->page) {
+        if (gx.xf[0x1026] && count==4 && primitive==PRIM_STRIP)
+            c->draw.ui=ui_draw(vertices);
+        return;
+    }
     if (gx.xf[0x1026]) {
         if (count==4 && primitive==PRIM_STRIP && pc_reticle_texture(material))
             c->draw.sprite=target_draw(vertices);
@@ -774,7 +858,9 @@ static void render(float phase) {
         case DRAW:
             bytes=(size_t)c->draw.count*sizeof(Vertex);
             gx_reserved=(Vertex *)c->data;
-            if (reticle && c->draw.sprite<0) {
+            if (phase && c->draw.ui && ui_pair(c->draw.ui)) {
+                ui_sample(gx_reserved,c->draw.ui,phase);
+            } else if (reticle && c->draw.sprite<0) {
                 target_sample(gx_reserved,-1-c->draw.sprite,phase);
             } else if (phase && c->draw.sprite>0) {
                 sprite_sample(gx_reserved,c->draw.count,c->draw.sprite,phase);
@@ -817,14 +903,14 @@ static void render(float phase) {
 }
 
 static void forget_history(void) {
-    past->projected=past->pieces=past->count=0;
+    past->page=past->projected=past->pieces=past->count=0;
     for (int i=0;i<MESHES;i++) past->mesh[i].count=0;
     memset(past->head,0,sizeof past->head);
     memset(past->sprite_head,0,sizeof past->sprite_head);
     memset(past->skin_head,0,sizeof past->skin_head);
 }
 
-// A memory read, CPU poke, bounding box or injected menu draw needs the
+// A memory read, CPU poke or bounding box needs the
 // exact state right now. Drain once and stay immediate until next frame.
 void pc_flush_frame(void) {
     if (!pc_recorder) return;
@@ -839,11 +925,15 @@ void pc_start_frame(void) {
     static const GxBackend *backend;
     drained=0;
     recording=pc_samples();
-    if (!recording || !pc_gameplay() || backend!=gx_backend) {
+    int page=pc_ui_scene();
+    if (!recording || (!pc_gameplay() && !page) || backend!=gx_backend) {
         backend=gx_backend;
         forget_history();
         return;
     }
+    if (past->page!=page) forget_history();
+    scene->page=page;
+    if (page) memset(scene->ui,0,sizeof scene->ui);
     pc_shader_reset();
     for (int i=0;i<XF_PARTS;i++) ++gx_xf_written[i];
     for (int i=0;i<MESHES;i++) {
@@ -891,9 +981,11 @@ void pc_finish_frame(const GxRectangle *from) {
     int continuous=(models && (matched+matched_skins)*3>=models) || (valid[PLAYER] && scene->count<16);
     if (!models && !scene->mesh[PLAYER].count)
         continuous=scene->sprites && matched_sprites*3>=scene->sprites;
+    if (scene->page) continuous=ui_moving();
+    else if (!pc_gameplay() || pc_ui_scene()) continuous=0;
     if (used && start->type==CLEAR && start->clear.color_write && start->clear.depth_write &&
         start->clear.area.x==0 && start->clear.area.y==0 && start->clear.area.width>=from->width &&
-        start->clear.area.height>=from->height && pc_gameplay() && continuous) {
+        start->clear.area.height>=from->height && continuous) {
         for (int i=1;i<=n;i++) {
             pc_sample=i;
             render((float)i/(n+1));

@@ -140,7 +140,9 @@ int main(void) {
         jar = self.folder / "part0018.c"
         jar.write_text("L_800cd74c:;\ncpu.r[0] = rd8s((cpu.r[1] + 99));\n"
                        "cpu.lr = 0x800cee48u; f_8008b950();\nif (cr_bit(2)) { goto L_800ceeac; }")
-        (self.folder / "part0043.c").write_text("void f_801777b0(void) { POLL(); cpu.lr = 0x801777b4u; f_801795bc(); }")
+        (self.folder / "part0043.c").write_text("void f_801777b0(void) { POLL(); cpu.lr = 0x801777b4u; f_801795bc(); }\n"
+            "L_80177950:;\ncpu.r[0] = rd32((cpu.r[13] + -18608));\n"
+            "cpu.lr = 0x80177a4cu; f_80146fc8();\nL_80179230:;")
         (self.folder / "part0023.c").write_text(
             "void f_800f01d0(void) { POLL(); }\n"
             "L_800f0d90:;\nL_800f0e10:;\n"
@@ -149,7 +151,11 @@ int main(void) {
             "void f_800f0f10(void) { POLL();\n"
             "L_800f144c:;\ncpu.r[3] = (uint32_t)(int8_t)cpu.r[31];\n"
             "cpu.r[0] = rd8((cpu.r[30] + 32));\ncpu.r[0] = (uint32_t)(int8_t)cpu.r[0];\n"
-            "cpu.cr[0] = cr_compare((int32_t)cpu.r[3], (int32_t)cpu.r[0]); }")
+            "cpu.cr[0] = cr_compare((int32_t)cpu.r[3], (int32_t)cpu.r[0]);"
+            " extern int pc_pause_move(void); if (pc_pause_move()) cpu.cr[0]=0;\n"
+            "cpu.lr = 0x800f1520u; f_8023f784(); }\n"
+            "cpu.r[3] = (uint32_t)(int8_t)cpu.r[31];\ncpu.r[0] = rd8((cpu.r[30] + 32));\n"
+            "cpu.lr = 0x800f15a8u; f_800bb7f0(); }")
         profile = self.folder / "part0048.c"
         profile.write_text("cpu.lr = 0x8019ebd8u; f_80084770();")
         file = self.folder / "part0044.c"
@@ -200,7 +206,14 @@ int main(void) {
         for name in ("part0043.c","part0023.c","part0044.c"):
             self.assertEqual((self.folder / name).read_text().count("pc_menu_audio(f_800bb7f0"), 1)
         self.assertEqual((self.folder / "part0043.c").read_text().count("&& pc_main_blocked("), 1)
-        self.assertEqual((self.folder / "part0023.c").read_text().count("if (pc_pause_move())"), 1)
+        pause = (self.folder / "part0023.c").read_text()
+        self.assertNotIn("if (pc_pause_move())", pause)
+        self.assertEqual(pause.count("cpu.r[0]=pc_previous;"), 2)
+        self.assertEqual(pause.count("cpu.r[31]=pc_action;"), 1)
+        title = (self.folder / "part0043.c").read_text()
+        self.assertEqual(title.count("pc_action=pc_main_move("), 1)
+        self.assertEqual(title.count("cpu.r[4]=1; f_8023dd4c(); cpu=saved;"), 1)
+        self.assertIn("L_80179230:; { Cpu saved=cpu;", title)
         self.assertEqual((self.folder / "part0050.c").read_text().count("double_to_single(pc_carpet_axis())"), 1)
         self.assertEqual(jar.read_text().count("!pc_catapult("), 1)
         self.assertEqual(jar.read_text().count("if (!rd32(cpu.r[30]+468))"), 1)

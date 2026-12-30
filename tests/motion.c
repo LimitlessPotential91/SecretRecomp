@@ -19,6 +19,8 @@ static int rate=60,playing=1;
 int pc_fps(void) { return rate; }
 int pc_gpu_samples(void) { return pc_samples(); }
 int pc_gameplay(void) { return playing; }
+static int ui;
+int pc_ui_scene(void) { return ui; }
 int pc_in_game(void) { return playing; }
 uint64_t pc_profile_start(void) { return 0; }
 void pc_profile_end(int phase,uint64_t t) { (void)phase; (void)t; }
@@ -42,7 +44,7 @@ void pc_read_exposed(void) {}
 static const GxRectangle area={0,0,640,480};
 static float matrix[24],samples[4][7],joints[4][7];
 static int draws,intermediates,expected_draws=4;
-static float marks[4][11];
+static float marks[4][11],opacity[4];
 static void reset(const GxClear *clear) {
     assert(clear->color_write && clear->depth_write);
     draws=0;
@@ -73,6 +75,7 @@ static void send(const void *data,int count) {
         assert(draws>=1 && draws<expected_draws);
         marks[pc_sample][draws-1]=matrix[3]+points->position[0];
         atlas[pc_sample]=points->uv[0][0];
+        opacity[pc_sample]=points->color[0][3];
         draws++;
         return;
     }
@@ -346,6 +349,114 @@ static void particles(int step,int expected) {
     }
 }
 
+static void selection(float x,float uv,int copies,int expected) {
+    intermediates=0;
+    expected_draws=1+copies;
+    pc_set_samples(rate);
+    pc_start_frame();
+    GxClear clear={.area=area,.color_write=1,.depth_write=1};
+    pc_sink()->clear(&clear);
+    triangle(0,0,0,1);
+    Vertex v[4]={0};
+    v->position[0]=x;
+    v->color[0][3]=x/16;
+    v->uv[0][0]=uv;
+    pc_draw_material(123);
+    if (uv<0) pc_menu_piece(UI_PAUSE_FLAME);
+    for (int i=0;i<copies;i++) {
+        pc_sink()->vertices_send(v,4);
+        pc_sink()->draw(PRIM_STRIP,4);
+    }
+    pc_finish_frame(&area);
+    assert(intermediates==expected && draws==expected_draws);
+    assert(marks[0][0]==x && opacity[0]==x/16);
+    for (int i=1;i<=expected;i++) {
+        float sample=x-4+4.f*i/(expected+1);
+        assert(marks[i][0]==sample && opacity[i]==sample/16 && atlas[i]==uv);
+    }
+}
+
+// With this orthographic transform, materials 21 and 35 both start in
+// slot 291. Reversing submission order must still animate both halves.
+static void cursor_pair(int reverse,int tabs) {
+    memset(&gx,0,sizeof gx);
+    intermediates=0;
+    expected_draws=3;
+    pc_set_samples(60);
+    pc_start_frame();
+    pc_sink()->clear(&(GxClear){.area=area,.color_write=1,.depth_write=1});
+    triangle(0,0,0,1);
+    for (int i=0;i<2;i++) {
+        int upper=i^reverse;
+        Vertex v[4]={0};
+        v->position[0]=10*upper+4*reverse;
+        pc_draw_material(tabs?21:upper?21:35);
+        if (tabs) pc_menu_part(UI_CHAPTER,upper);
+        pc_sink()->vertices_send(v,4);
+        pc_sink()->draw(PRIM_STRIP,4);
+    }
+    pc_finish_frame(&area);
+    assert(intermediates==reverse);
+    if (reverse) assert(marks[1][0]==12 && marks[1][1]==2);
+}
+
+static void menus(void) {
+    for (int i=0;i<PC_VISIBLE;i++) {
+        assert(pc_row_hit(PC_LEFT,pc_row_y(i))==i);
+        assert(pc_row_hit(PC_LEFT+PC_WIDTH-1,pc_row_y(i)+PC_BAR/2)==i);
+    }
+    assert(pc_row_hit(PC_LEFT-1,PC_FIRST_Y)==-1);
+    assert(pc_row_hit(PC_LEFT,pc_row_y(PC_VISIBLE))==-1);
+    for (int i=0;i<MAIN_QUIT;i++) {
+        MenuStep enter=main_step(i,MAIN_QUIT);
+        assert(enter.from==i && enter.to==enter.extra && enter.extra<MAIN_QUIT);
+        for (int dir=-1;dir<=1;dir++) {
+            int target=main_return(i,dir<0,dir>0);
+            assert(target==(dir<0?2+i%2:dir>0?i%2:i));
+            MenuStep leave=main_step(MAIN_QUIT,target);
+            assert(leave.from==leave.extra && leave.to==target && leave.from!=leave.to);
+        }
+    }
+    PauseLayout layout={411,24,32},shifted={400,20,30};
+    assert(pause_hit((PauseLayout){0},0)==-1);
+    assert(pause_hit(layout,318)==-1 && pause_hit(layout,439)==-1);
+    for (int i=0;i<=PAUSE_QUIT;i++) {
+        assert(pause_hit(layout,pause_top(layout,i)+layout.height*.5f)==i);
+        assert(pause_hit(shifted,335+i*20)==i);
+        if (!i) continue;
+        MenuStep down=pause_step(i-1,i),up=pause_step(i,i-1);
+        assert(down.to==down.from+1 && down.to<=3);
+        assert(up.to==down.from && up.from==down.to && up.extra==down.extra);
+    }
+    playing=0;
+    ui=MAIN_PAGE*2;
+    cursor_pair(0,0);
+    cursor_pair(1,0);
+    ui++; // identical chapter artwork, selected tab submitted last
+    cursor_pair(0,1);
+    cursor_pair(1,1);
+    rate=60;
+    selection(0,0,1,0);
+    selection(4,0,1,1);
+    rate=120;
+    selection(8,0,1,3);
+    gx.xf[0x1020]++; // same page, incompatible projection
+    selection(12,0,1,0);
+    ui--; // live aspect change
+    selection(16,0,1,0);
+    ui=PAUSE_PAGE*2;
+    selection(0,0,1,0);
+    selection(4,1,1,0); // changed artwork
+    selection(8,1,2,0); // ambiguous
+    selection(12,1,1,0);
+    selection(0,-1,1,0);
+    rate=0;
+    selection(4,-2,1,3); // animated emitter, current UVs
+    rate=30;
+    selection(8,-2,1,0);
+    ui=0;
+}
+
 int main(void) {
     frame(0,0);  // backend change
     frame(0,0);  // acquire history
@@ -497,5 +608,6 @@ int main(void) {
         assert(selected[0]==20 && selected[1]==10 && selected[2]==30 && selected[3]==20);
         assert(!pc_defer_shader(&tev,&vertex));
     }
+    menus();
     puts("Verified shared views, distant pivots, instancing, rigid and skinned joints, projected shadows, sprites, weather, HUD, cadence, cuts and menus");
 }

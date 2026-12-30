@@ -15,6 +15,10 @@ static pthread_mutex_t lock=PTHREAD_MUTEX_INITIALIZER;
 static SDL_Surface *page;
 static SDL_Surface *front[2];
 static unsigned revision=2;
+// Updated with the surface under lock. The GX thread snapshots these
+// together so a rapid page switch cannot move the old page's cursor.
+static int painted_menu,painted_y;
+static int overlay;
 static int display_row,display_focus;
 static float row_alpha,row_offset;
 static _Atomic int mode;
@@ -69,15 +73,16 @@ static void help(const char *msg) {
     words(msg,103,400,24,432,WHITE);
 }
 static void highlight(int x,int y,int w) {
-    for (int i=0;i<22;i++) {
-        int pad=(int)fabs(i-10.5);
-        SDL_FillSurfaceRect(page,&(SDL_Rect){x+pad,y+i-11,w-2*pad,1},
+    for (int i=0;i<PC_BAR;i++) {
+        int pad=(int)fabsf(i-(PC_BAR-1)*.5f);
+        SDL_FillSurfaceRect(page,&(SDL_Rect){x+pad,y+i-PC_BAR/2,w-2*pad,1},
             SDL_MapSurfaceRGBA(page,102+pad*3,24+pad*2,6,205));
     }
 }
 enum { PARTY_HELP=9 };
 static void paint(int state) {
     SDL_ClearSurface(page,0,0,0,0);
+    painted_menu=0;
     if (state==PARTY_HELP) {
         help("Party Mode is unavailable until a future update.");
         return;
@@ -89,7 +94,7 @@ static void paint(int state) {
     if (state==8) {
         for (int i=0;i<286;i++) {
             int shade=SDL_min(36,SDL_min(i,285-i));
-            SDL_FillSurfaceRect(page,&(SDL_Rect){78,42+i,484,1},
+            SDL_FillSurfaceRect(page,&(SDL_Rect){0,42+i,1,1},
                 SDL_MapSurfaceRGBA(page,195+shade,142+shade,59+shade,246));
         }
     }
@@ -113,9 +118,13 @@ static void paint(int state) {
     snprintf(count,sizeof count,"%d  /  %d",row+1,rows());
     words(count,465,65,20,76,INK);
     int first=first_row();
-    for (int i=first;i<SDL_min(first+9,rows());i++) {
-        int y=96+25*(i-first), hot=row==i;
-        if (hot) highlight(92,y,459);
+    // Pack the selector into the unused top margin. Its position is
+    // geometry, independent of the text and the pause backdrop.
+    painted_menu=menu;
+    painted_y=pc_row_y(row-first);
+    highlight(PC_LEFT,PC_BAR/2,PC_WIDTH);
+    for (int i=first;i<SDL_min(first+PC_VISIBLE,rows());i++) {
+        int y=pc_row_y(i-first), hot=row==i;
         const char *name,*val;
         if (menu==4) {
             static const char *names[]={"Performance Logging","All Missions Unlocked","All Skills Unlocked",
@@ -137,8 +146,8 @@ static void paint(int state) {
     }
     if (menu==4) {
         words(pc_test_session()?"Test session. Progress is discarded on exit.":
-            "Progression overrides make saves temporary.",109,262,21,418,INK);
-        words("Turn those off and relaunch to save normally.",109,286,20,418,INK);
+            "Progression overrides make saves temporary.",109,pc_row_y(rows()),21,418,INK);
+        words("Turn those off and relaunch to save normally.",109,pc_row_y(rows()+1),20,418,INK);
     }
     const char *hint="Use Left or Right to change a setting.";
     if (menu==1 && row==UPSCALE) hint="Lower the internal resolution for faster rendering.";
@@ -196,8 +205,22 @@ void pc_book(void) {
     pthread_mutex_unlock(&lock);
 }
 
+static void layer(const Vertex *v,int primitive,SDL_FRect source,SDL_FRect dest) {
+    Vertex q[4];
+    memcpy(q,v,sizeof q);
+    for (int i=0;i<4;i++) {
+        float x=i/2,y=i%2;
+        for (int j=0;j<3;j++) q[i].position[j]=v[0].position[j]+
+            (v[2].position[j]-v[0].position[j])*(dest.x+x*dest.w)/640+
+            (v[1].position[j]-v[0].position[j])*(dest.y+y*dest.h)/480;
+        q[i].uv[0][0]=(source.x+x*source.w)/640;
+        q[i].uv[0][1]=(source.y+y*source.h)/480;
+    }
+    pc_sink()->vertices_send(q,4);
+    pc_sink()->draw(primitive,4);
+}
+
 static void draw_labels(const Vertex *v,int primitive,int state,float x,float y,float w,float h) {
-    pc_flush_frame();
     static GxTexture *texture[2];
     static unsigned uploaded[2];
     int gl=gx_backend==&gx_backend_opengl;
@@ -211,6 +234,8 @@ static void draw_labels(const Vertex *v,int primitive,int state,float x,float y,
         gx_backend->texture_upload(texture[gl],640,480,1,surface->pixels);
         uploaded[gl]=version;
     }
+    int cursor=painted_y;
+    if (state==5 || state==8) overlay=painted_menu;
     pthread_mutex_unlock(&lock);
     Vertex q[4];
     memcpy(q,v,sizeof q);
@@ -226,69 +251,135 @@ static void draw_labels(const Vertex *v,int primitive,int state,float x,float y,
     GxSampling sample={.magnify_linear=1,.minify_linear=1};
     gx_draw_unchanged=0;
     gx_bounds_known=0;
-    gx_backend->texture_bind(0,texture[gl],&sample);
-    gx_backend->vertices_send(q,4);
-    gx_backend->draw(primitive,4);
+    pc_draw_material(0);
+    pc_sink()->texture_bind(0,texture[gl],&sample);
+    if (state==8)
+        layer(q,primitive,(SDL_FRect){.5f,42,0,286},(SDL_FRect){78,42,484,286});
+    if (overlay) {
+        pc_menu_piece(UI_PC_SELECTION);
+        layer(q,primitive,(SDL_FRect){PC_LEFT,0,PC_WIDTH,PC_BAR},
+              (SDL_FRect){PC_LEFT,cursor-PC_BAR/2,PC_WIDTH,PC_BAR});
+        pc_draw_material(0);
+    }
+    if (state==8 || overlay) {
+        SDL_FRect body={2,PC_BAR+1,638,480-PC_BAR-1};
+        layer(q,primitive,body,body);
+    } else {
+        if (row_only) pc_menu_piece(UI_PC_ROW);
+        pc_sink()->vertices_send(q,4);
+        pc_sink()->draw(primitive,4);
+    }
 }
 
-static int title_drawn, book_drawn, perspective, background, pause_drawn;
-static int pause_index, pause_anchors;
-static float pause_normal, pause_selected;
+static int title_drawn, book_drawn, perspective, background, pause_drawn, pause_visible;
+static int pause_slot, main_slot, flame, paired;
+static int chapters,chapter_glow,tile_glow;
+static Vertex upper[4],idle_label[4];
+static int idle_pending;
+typedef struct { float x,y; } Anchor;
+static Anchor main_row[MAIN_QUIT+1],status_anchor;
+static PauseLayout pause_layout;
+static float quit_bearing;
+int pc_pause_hit(float y) {
+    pthread_mutex_lock(&lock);
+    int hit=pause_hit(pause_layout,y);
+    pthread_mutex_unlock(&lock);
+    return hit;
+}
+static float extra_alpha[2];
 static int main_index=-1, main_cursor, mission_row, menu_wide=-1;
 static float main_alpha;
-static _Atomic int gameplay;
+static int status_caption;
+static _Atomic int gameplay,ui_scene,visible_page,status_prompt;
+int pc_status_prompt(void) { return status_prompt; }
+int pc_visible_page(void) { return visible_page; }
+int pc_ui_scene(void) { return ui_scene; }
 int pc_gameplay(void) { return gameplay; }
 
 void pc_scene_frame(void) {
     gameplay=perspective>15 && !pause_drawn;
+    if (!pause_drawn && pause_layout.pitch) {
+        pthread_mutex_lock(&lock);
+        pause_layout=(PauseLayout){0};
+        pthread_mutex_unlock(&lock);
+    }
+    // Only a page identified in this frame may reuse menu history.
+    // Input's grace period must not carry draw identities across a cut.
+    int current=mode;
+    // Status and other children keep submitting a fully transparent
+    // pause sheet. It must neither hold input focus nor share history.
+    int scene=pause_visible?PAUSE_PAGE:main_cursor?MAIN_PAGE:native_drawn;
+    if (book_drawn && !scene) scene=OPTIONS_PAGE;
+    visible_page=scene;
+    status_prompt=status_caption;
+    status_caption=0;
+    // Visual registration alone leaves the title in charge of input.
+    enum { SPECIAL_BOOK=PLAYERS_PAGE+1, PAUSE_CHILD };
+    if (chapters && !scene) scene=SPECIAL_BOOK;
+    if (pause_drawn && !scene) scene=PAUSE_CHILD;
+    if (current==5 || current==8)
+        scene=overlay?PAUSE_CHILD+overlay*2+(current==8):0;
+    ui_scene=scene?scene*2+pc_wide():0;
+    overlay=0;
+    native_drawn=0;
     pc_note(pause_drawn?(mode==8?"PC Settings":"Pause"):gameplay?"Gameplay or 3D scene":
         book_drawn?(mode==5?"PC Settings":"Options"):main_cursor?"Main menu":
         title_drawn?"Title or transition":background?"Loading or menu":"Movie or 2D scene",2);
     display_row=display_focus=0;
     main_index=-1;
     main_alpha=0;
-    pause_anchors=0;
-    pause_drawn=title_drawn=book_drawn=perspective=background=main_cursor=mission_row=0;
+    chapters=chapter_glow=tile_glow=0;
+    idle_pending=paired=flame=0;
+    extra_alpha[0]=extra_alpha[1]=0;
+    pause_visible=pause_drawn=title_drawn=book_drawn=perspective=background=main_cursor=mission_row=0;
 }
 
 // Translate a GX quad in projected screen space, including rotated flames.
 static void move_quad(Vertex *v,float dx,float dy) {
+    // Use the transform basis, not the current edges: a shrinking
+    // arrow can collapse to a point before growing at its destination.
+    Vertex axis=*v;
     float x,y,u,t,r,s;
-    if (!gx_transform_screen(v,&x,&y) || !gx_transform_screen(v+1,&u,&t) ||
-        !gx_transform_screen(v+2,&r,&s)) return;
+    if (!gx_transform_screen(v,&x,&y)) return;
+    axis.position[0]+=1;
+    if (!gx_transform_screen(&axis,&u,&t)) return;
+    axis=*v;
+    axis.position[1]+=1;
+    if (!gx_transform_screen(&axis,&r,&s)) return;
     u-=x; t-=y; r-=x; s-=y;
     float det=u*s-t*r;
     if (fabsf(det)<1e-8f) return;
     gx_bounds_known=0;
     float a=(dx*s/320+dy*r/240)/det, b=(-dy*u/240-dx*t/320)/det;
-    for (int j=0;j<3;j++) {
-        float delta=a*(v[1].position[j]-v[0].position[j])+b*(v[2].position[j]-v[0].position[j]);
-        for (int i=0;i<4;i++) v[i].position[j]+=delta;
+    for (int i=0;i<4;i++) {
+        v[i].position[0]+=a;
+        v[i].position[1]+=b;
     }
 }
 static void original(const Vertex *v,int primitive) {
-    pc_flush_frame();
-    gx_backend->vertices_send(v,4);
-    gx_backend->draw(primitive,4);
+    pc_sink()->vertices_send(v,4);
+    pc_sink()->draw(primitive,4);
 }
 
 // Submit both ink and fire through the same materials as the last
 // native row. Help text and arrows fade independently of the labels.
-static void quit_label(const Vertex *v,int primitive) {
+static void quit_label(const Vertex *v,int primitive,float alpha) {
     Vertex q[4];
     gx_bounds_known=0;
     for (int strip=0;strip<4;strip++) {
         memcpy(q,v,sizeof q);
         for (int i=0;i<4;i++) {
             int u=i/2,t=i%2;
-            float dx=(31-316+(strip+u)*72)/352.f;
+            // Centre the four strips on the same anchor as the cursor.
+            float dx=.5f+((strip+u)*72-144)/352.f;
             for (int j=0;j<3;j++) q[i].position[j]=v[0].position[j]+
                 dx*(v[2].position[j]-v[0].position[j])+
-                (27/56.f+t)*(v[1].position[j]-v[0].position[j]);
-            q[i].color[0][3]=main_alpha;
+                t*(v[1].position[j]-v[0].position[j]);
+            q[i].color[0][3]=alpha;
             q[i].uv[0][0]=(2+72*u)/512.f;
             q[i].uv[0][1]=(64*strip+56*t)/256.f;
         }
+        move_quad(q,main_row[MAIN_QUIT].x-main_row[3].x,main_row[MAIN_QUIT].y-main_row[3].y);
         original(q,primitive);
     }
 }
@@ -325,22 +416,50 @@ int pc_scene_draw(uint64_t hash,Vertex *v,int count,int primitive) {
             return 1;
     }
     float u=v[0].uv[0][0],t=v[0].uv[0][1],alpha=v[0].color[0][3];
+    // The same Status prompt is submitted on the map, mission list and
+    // Ready confirmation. Its Plus button is also used elsewhere.
+    if (hash==0x8b64126a580dbe6full && u==234/256.f && t==128/256.f && alpha>0)
+        status_caption=1;
     if (hash==0xe38b287af17ded14ull && !t && alpha>.5f) title_drawn=1;
     if (hash==0xef56f4742fa1aaf6ull) book_drawn=1;
     int state=mode;
-    if (hash==0xce13b066a762ec90ull && alpha>.5f) main_index=(int)(t*4);
     if (hash==0xb568d411bfd6d3e5ull || hash==0xce13b066a762ec90ull) {
         int glow=hash==0xce13b066a762ec90ull;
-        // At least three ink rows remain visible as the cursor crosses
-        // the page. Follow their shared fade even when no row is selected.
-        if (!glow && alpha>main_alpha) main_alpha=alpha;
-        if (t>.76f && main_alpha>0 && (!glow || state==2)) quit_label(v,primitive);
-        if (state==2) {
-            if (glow) return 1;
-            for (int i=0;i<4;i++) v[i].color[0][3]=1;
+        int index=(int)(t*4);
+        if ((unsigned)index>=MAIN_QUIT) return 0;
+        if (!index && !glow) main_slot=main_track;
+        if (!glow) {
+            float a,b,c,d;
+            if (!gx_transform_screen(v,&a,&b) || !gx_transform_screen(v+3,&c,&d)) return 0;
+            main_row[index]=(Anchor){320+(a+c)*160,240-(b+d)*120};
+            if (index==MAIN_COLUMNS) {
+                main_row[MAIN_QUIT]=main_row[index];
+                main_row[MAIN_QUIT].y+=(b-d)*240;
+            }
+            main_alpha=SDL_max(alpha,main_alpha);
+        } else if (alpha>.5f) main_index=index;
+        if (index==main_slot) {
+            extra_alpha[glow]=alpha;
+            if (!glow) {
+                memcpy(idle_label,v,sizeof idle_label);
+                idle_pending=1;
+            }
         }
-        // Keep both animated passes and the original cursor geometry.
-        if (pc_main_blocked((unsigned)(t*4)))
+        // The idle label needs the shared page fade, which may only
+        // become known after the selected ink has already been drawn.
+        if (!glow && index==MAIN_QUIT-1 && idle_pending) {
+            idle_pending=0;
+            float fade=pc_main_blocked(main_slot)?.72f:1;
+            for (int i=0;i<4;i++) idle_label[i].color[0][3]=main_alpha*fade;
+            gx_bounds_known=0;
+            original(idle_label,primitive);
+        }
+        if (index==MAIN_QUIT-1 && main_alpha>0) {
+            float ink=main_slot<0?(glow?0:main_alpha):extra_alpha[glow];
+            quit_label(v,primitive,ink);
+        }
+        if (index==main_slot) return 1;
+        if (pc_main_blocked(index))
             for (int i=0;i<4;i++) v[i].color[0][3]*=glow?.60f:.72f;
     }
     // The original 80x60 additive and 160x120 subtractive masks
@@ -355,63 +474,71 @@ int pc_scene_draw(uint64_t hash,Vertex *v,int count,int primitive) {
     float x,y;
     if (!gx_transform_screen(v,&x,&y)) return 0;
     x=(x+1)*320; y=(1-y)*240;
-    if (hash==0xd66eab63e9408adbull && fabsf(u-.03125f)<.001f) {
-        pause_drawn=1;
-        if (t>.2f && t<.65f) {
-            int index=(int)roundf((y-338)/24.5f);
-            int base=gx.bp[0x41]&0x80;
-            if (base && alpha>.95f && (unsigned)index<4) {
-                pause_index=index;
-                pc_native(PAUSE_PAGE,index);
-            }
-            if (state<6 || (unsigned)index>=4) return 0;
-            float r,h;
-            if (!gx_transform_screen(v+2,&r,&h)) return 0;
-            float scale=((1+r)*320-x)/240;
-            if (scale<=0) return 0;
-            if (state==8) {
-                if (index==3 && base) draw_labels(v,primitive,state,320+(x-320)/scale,y,240,32);
-                return 1;
-            }
-            // The title slides the selected label towards the flame. At
-            // least one of Continue and Restart gives the resting column.
-            // Read both columns from this pass, including its aspect and
-            // animation, before drawing Options with the last native row.
-            if (!pause_anchors || index==0) {
-                pause_normal=pause_selected=x;
-                pause_anchors=1;
-            } else {
-                if (index==1) pause_normal=SDL_max(pause_normal,x);
-                pause_selected=SDL_min(pause_selected,x);
-            }
-            // Keep native selection IDs for gameplay. Insert Options in
-            // the old Status slot and leave Quit on the original baseline.
-            if (index==3 && (base || state==7)) {
-                Vertex q[4];
-                memcpy(q,v,sizeof q);
-                move_quad(q,(state==7?pause_selected:pause_normal)-x,387-y);
-                for (int i=0;i<4;i++) {
-                    q[i].uv[0][1]+=(196-157)/256.f;
-                    q[i].color[0][3]=state==7?(base?1.f:.85f):.27f;
-                }
-                original(q,primitive);
-            }
-            float dx=0;
-            if (state==7 && index>=2) {
-                if (!base) return 1;
-                dx=pause_normal-x;
-                for (int i=0;i<4;i++) v[i].color[0][3]=.27f;
-            }
-            move_quad(v,dx,index==3?0:-24.5f);
-        }
-        return state==8;
+    if (hash==0xc3d8b50bd304793bull) {
+        // Several tabs share a texture region. The raised tab is
+        // submitted last, but stays in the same horizontal column.
+        chapters=1;
+        pc_menu_part(UI_CHAPTER,(unsigned)(int)roundf(x));
     }
-    // The flame alternates two sheets, with four frames in each.
+    if (chapters && hash==0x9d125a3d8d8792e5ull) {
+        int left=(int)roundf(u*256),top=(int)roundf(t*256);
+        if (left==207 && top==156) pc_menu_part(UI_CHAPTER_GLOW,chapter_glow++);
+        if (left==112 && top==114) pc_menu_part(UI_TILE_GLOW,tile_glow++);
+    }
+    if (hash==0xd66eab63e9408adbull && fabsf(u-.03125f)<.001f) {
+        if (!pause_drawn) pause_slot=pause_track;
+        pause_drawn=1;
+        static const int atlas[]={56,88,123,196,157};
+        int line=(int)roundf(t*256), index=0;
+        while (index<4 && line!=atlas[pause_row(index)]) index++;
+        if (index==4) return state==8; // heading
+        int base=gx.bp[0x41]&0x80;
+        if (base && alpha>0) pause_visible=1;
+        if (base && alpha>.95f) pc_native(PAUSE_PAGE,index);
+        // Measure once per opening, before either lower row slides.
+        // The last native label has a different resting X. Preserve its
+        // bearing on Quit, even when Options borrows that track.
+        float r,h;
+        if (!gx_transform_screen(v+3,&r,&h)) return 0;
+        float width=(1+r)*320-x,height=(1-h)*240-y;
+        if (width<=0 || height<=0) return 0;
+        if (base && !pause_layout.pitch) {
+            if (index==PAUSE_STATUS) status_anchor=(Anchor){x,y};
+            if (index==3 && y>status_anchor.y) {
+                quit_bearing=(x-status_anchor.x)/width;
+                pthread_mutex_lock(&lock);
+                pause_layout=(PauseLayout){y,y-status_anchor.y,height};
+                pthread_mutex_unlock(&lock);
+            }
+        }
+        if (!pause_layout.pitch) return state==8;
+        if (state==8) {
+            if (index==3 && base)
+                draw_labels(v,primitive,state,320+(x-320)*240/width,y,240,height);
+            return 1;
+        }
+        // Use both native passes, including their staggered appearance,
+        // horizontal selection slide and pulsing additive glow. The spare
+        // resting row comes from the inactive end of the same sheet.
+        int row=pause_slot<0?pause_row(index):index+(pause_slot==PAUSE_STATUS && index>=PAUSE_STATUS);
+        if (index==(pause_slot<0?3:0)) {
+            int spare=pause_slot<0?PAUSE_OPTIONS:
+                      pause_slot==PAUSE_STATUS?PAUSE_STATUS:PAUSE_QUIT;
+            Vertex q[4];
+            memcpy(q,v,sizeof q);
+            move_quad(q,((spare==PAUSE_QUIT)-(index==3))*quit_bearing*width,
+                        pause_top(pause_layout,spare)-y);
+            for (int i=0;i<4;i++) q[i].uv[0][1]+=(atlas[spare]-line)/256.f;
+            original(q,primitive);
+        }
+        move_quad(v,((row==PAUSE_QUIT)-(index==3))*quit_bearing*width,
+                    pause_top(pause_layout,row)-y);
+        for (int i=0;i<4;i++) v[i].uv[0][1]+=(atlas[row]-line)/256.f;
+        return 0;
+    }
     if (pause_drawn && (hash==0x66e1a5ddc15ab82eull || hash==0xefe3fb1a32225116ull)) {
-        // Shift the entire native animation by a row. Its top edge
-        // moves through other rows as the flame shrinks and rebounds.
-        if (state==7) move_quad(v,0,pause_index==3?-26.f:-2.f);
-        else if (state==6 && pause_index<3) move_quad(v,0,-24.5f);
+        pc_menu_piece(UI_PAUSE_FLAME); // the flame changes both atlas and texture
+        move_quad(v,0,pause_slot==PAUSE_STATUS?0:-pause_layout.pitch);
         return state==8;
     }
     if (hash==0xc314078d76ba0466ull && fabsf(t-.546875f)<.001f && fabsf(y-279)<3)
@@ -430,21 +557,63 @@ int pc_scene_draw(uint64_t hash,Vertex *v,int count,int primitive) {
         if (hash==0x31e262022122b38dull && fabsf(u-.55078125f)<.001f && y<270)
             pc_native(RINGS_PAGE,(x>320)+2*(y>170));
     }
-    static const float cx[]={189,467,195,449},cy[]={123,163,243,270};
-    if (main_index>=0 && hash==0x8b64126a580dbe6full && fabsf(u-.26953125f)<.001f && alpha>.5f) {
+    if (hash==0x8b64126a580dbe6full && fabsf(u-.26953125f)<.001f && main_index>=0) {
         main_cursor=1;
-        pc_native(MAIN_PAGE,main_index);
-        if (state==2) {
-            float k=menu_wide?.75f:1;
-            int j=main_index&3;
-            move_quad(v,((320-170*k)-(320+(cx[j]-320)*k/.75f)),
-                      297-cy[j]+(t>.2f?23:-23));
+        if (alpha>.5f) pc_native(MAIN_PAGE,main_index);
+        if (main_slot>=0) {
+            // The paired arrows use the same material and view. Their
+            // midpoint follows the native path, independently of the
+            // shrinking, expanding and bobbing of each half.
+            if (t>.2f) {
+                memcpy(upper,v,sizeof upper);
+                paired=1;
+                return 1;
+            }
+            if (paired) {
+                paired=0;
+                float a,b,c,d,e,f;
+                if (gx_transform_screen(upper,&a,&b) && gx_transform_screen(upper+3,&c,&d) &&
+                    gx_transform_screen(v+3,&e,&f)) {
+                    float top=240-(b+d)*120, bottom=(y+(1-f)*240)*.5f;
+                    float cx=(x+(3+a+c+e)*320)*.25f, cy=(top+bottom)*.5f;
+                    Anchor src=main_row[main_slot], dst=main_row[MAIN_QUIT];
+                    Anchor other=main_row[main_slot^MAIN_COLUMNS];
+                    float pitch=src.y-other.y;
+                    if (pitch!=0) {
+                        float w=SDL_clamp((cy-other.y)/pitch,0.f,1.f);
+                        // Use exact anchors at rest, even for off-centre
+                        // lettering. Only the moving pair needs a fraction.
+                        if (alpha==1) w=main_index==main_slot;
+                        float gap=dst.y-main_row[MAIN_COLUMNS].y;
+                        float squeeze=w*(1-gap/fabsf(pitch))*(bottom-top)*.5f;
+                        float dx=w*(dst.x-cx),dy=w*(dst.y-src.y);
+                        move_quad(upper,dx,dy+squeeze);
+                        move_quad(v,dx,dy-squeeze);
+                    }
+                }
+                original(upper,primitive);
+            }
         }
     }
-    if (state==2 && main_cursor && alpha>0 &&
-        (hash==0x7483d3c2d96b45c6ull || hash==0x7b7b36aaee9151aeull || hash==0x0915ba55b55d3e53ull)) {
-        int j=main_index&3;
-        move_quad(v,((320-cx[j])/.75f-170)*(menu_wide?.75f:1),297-cy[j]);
+    if (hash==0x7483d3c2d96b45c6ull || hash==0x7b7b36aaee9151aeull || hash==0x0915ba55b55d3e53ull) {
+        // One independent emitter group per native label in atlas order.
+        // Only move the borrowed group. The outgoing fire fades in place.
+        static const int emitters[]={6,5,6,4};
+        // UV cells are reused by unrelated particles. Only the label
+        // groups after the cursor have stable slots across atlas changes.
+        pc_draw_material(0);
+        if (!main_cursor) return 0;
+        int n=flame++;
+        for (int j=0;j<MAIN_QUIT;j++) {
+            if (n<emitters[j]) {
+                int row=j==main_slot?MAIN_QUIT:j;
+                pc_menu_part(UI_MAIN_FLAMES,row+n*(MAIN_QUIT+1));
+                if (row!=j)
+                    move_quad(v,main_row[row].x-main_row[j].x,main_row[row].y-main_row[j].y);
+                break;
+            }
+            n-=emitters[j];
+        }
     }
     // The title starts drawing before its input loop, and can switch
     // highlight before the following input tick. Read this frame's cursor

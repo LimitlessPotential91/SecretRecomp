@@ -233,7 +233,7 @@ void pc_publish(void) {
 static SDL_Texture *view_locked(uint64_t now) {
     if (request_w && request_h && (width!=request_w || height!=request_h)) resize();
     if (head<0 || pc_wanted_backend()) return NULL;
-    if (pc_gameplay()) while (available<pc_samples()) {
+    if (pc_gameplay() || pc_ui_scene()) while (available<pc_samples()) {
         for (int k=0;k<2;k++) allocate(&extra[k][available],width,height,0);
         ++available;
     }

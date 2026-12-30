@@ -10,6 +10,12 @@ static inline const GxBackend *pc_sink(void) {
     return pc_recorder ? pc_recorder : gx_backend;
 }
 void pc_draw_material(uint64_t material);
+enum { UI_PAUSE_FLAME=1, UI_PC_SELECTION, UI_PC_ROW, UI_MAIN_FLAMES,
+       UI_CHAPTER, UI_CHAPTER_GLOW, UI_TILE_GLOW, UI_KINDS };
+void pc_menu_piece(unsigned id);
+static inline void pc_menu_part(unsigned kind,unsigned slot) {
+    pc_menu_piece(kind+UI_KINDS*slot);
+}
 static inline int pc_reticle_texture(uint64_t hash) {
     return hash==0x7a9f160752d67967ull || hash==0x67aecfda3a9aa3a1ull;
 }

@@ -1,5 +1,6 @@
 #pragma once
 #include <stdint.h>
+#include "menu.h"
 #include <SDL3/SDL.h>
 
 enum { DISPLAY_MODE, RENDERER, RESOLUTION, UPSCALE, VSYNC, FPS, AA, METRICS, ASPECT, GYRO, SENSITIVITY,
@@ -33,6 +34,9 @@ int pc_paused(void);
 int pc_child_visible(void);
 void pc_child_row(float top);
 int pc_menu_pad(int action);
+int pc_status_binding(int pad);
+int pc_status_prompt(void);
+const char *pc_binding_label(int code,int device);
 int pc_in_game(void);
 int pc_wide(void);
 int pc_options_visible(void);
@@ -55,6 +59,7 @@ void pc_stats_close(void);
 void pc_book(void);
 void pc_scene_frame(void);
 extern int focus_pause;
+extern _Atomic int main_track, pause_track;
 extern int focus_pc, focus_quit, confirm_quit;
 extern int row, capturing, family, save_failed, last_pad;
 extern const char *options[], *actions[], *values[SETTINGS][6];
@@ -78,5 +83,9 @@ int pc_main_blocked(unsigned index);
 int pc_main_selection(void);
 extern int party_warning;
 int pc_gameplay(void);
+int pc_ui_scene(void);
+int pc_pause_hit(float y);
+int pc_visible_page(void);
+extern int native_drawn;
 void pc_generated(void);
 void pc_presented(int index,uint64_t arrival,uint64_t now);

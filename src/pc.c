@@ -63,7 +63,7 @@ static const Config defaults = {
          K(RETURN), K(TAB), K(HOME), K(A), K(D), K(W), K(S), K(E), K(Q), K(Z), K(C),
          K(R), K(F), MOUSE+2, MOVE, MOVE+1, MOVE+2, MOVE+3, K(X)},
         {P(DPAD_UP), P(DPAD_DOWN), P(DPAD_LEFT), P(DPAD_RIGHT), P(NORTH), P(WEST),
-         P(EAST), P(SOUTH), P(START), P(BACK), P(GUIDE),
+         P(EAST), P(SOUTH), P(START), P(START), P(GUIDE),
          POS(LEFTX), NEG(LEFTX), NEG(LEFTY), POS(LEFTY),
          POS(RIGHT_TRIGGER), POS(LEFT_TRIGGER), P(LEFT_SHOULDER), P(RIGHT_SHOULDER),
          0, 0, P(LEFT_STICK), NEG(RIGHTX), POS(RIGHTX), NEG(RIGHTY), POS(RIGHTY), P(RIGHT_STICK)}
@@ -254,18 +254,25 @@ enum { BOOK=1, KEYBOARD, CONTROLLER, DEBUG_PAGE };
 int focus_pc, focus_quit, confirm_quit;
 int focus_pause;
 static _Atomic int selected, native_item;
+static _Atomic int main_action=-1, pause_action=-1;
 static _Atomic uint64_t native_until;
 static int scroll;
 static int native_page(void) {
-    int page=SDL_GetTicks()<native_until ? native_item>>8 : NATIVE_NONE;
+    int page=native_item>>8;
+    // A stalled present does not dismiss the visible menu. Keep the
+    // grace period only for frames where its artwork was absent.
+    if (page!=pc_visible_page() && SDL_GetTicks()>=native_until) page=NATIVE_NONE;
     if (page>=TEXT_PAGE && page<=SOUND_PAGE) return page;
     return pc_options_visible()?OPTIONS_PAGE:page;
 }
 static int native_index(int page) {
     if (page==OPTIONS_PAGE) return selected;
-    return native_item&255;
+    int action=page==MAIN_PAGE?main_action:page==PAUSE_PAGE?pause_action:-1;
+    return action>=0?action:(native_item&255);
 }
+int native_drawn;
 void pc_native(int page,int index) {
+    native_drawn=page;
     native_item=(page<<8) | (index&255);
     native_until=SDL_GetTicks()+170;
 }
@@ -303,7 +310,7 @@ static void close_menu(void) {
 }
 int rows(void) { return menu==DEBUG_PAGE?DEBUG_RETURN_ROW+1:menu==BOOK?(int)SDL_arraysize(options):ACTIONS; }
 int first_row(void) {
-    scroll=SDL_clamp(scroll,SDL_max(0,row-8),SDL_min(row,SDL_max(0,rows()-9)));
+    scroll=SDL_clamp(scroll,SDL_max(0,row+1-PC_VISIBLE),SDL_min(row,SDL_max(0,rows()-PC_VISIBLE)));
     return scroll;
 }
 static void apply(void) {
@@ -319,8 +326,46 @@ static void apply(void) {
 #define BACK_SOUND 0xa9000200u
 #define SELECT_SOUND 0xa9003c00u
 static _Atomic unsigned queued_sound;
-static _Atomic int pause_move;
-int pc_pause_move(void) { return atomic_exchange(&pause_move,0); }
+// Requests cross from SDL to the title thread. Publish the animation
+// mapping only when the title consumes the move, never on a display poll.
+static _Atomic int main_request, pause_request;
+_Atomic int main_track=-1, pause_track=-1;
+
+unsigned pc_main_move(unsigned *from,unsigned *to) {
+    int request=atomic_exchange(&main_request,0);
+    if (!request) {
+        if (*from!=*to) main_track=-1;
+        main_action=*to;
+        return *to;
+    }
+    int target=request-1;
+    int origin=target==MAIN_QUIT?(int)*from:MAIN_QUIT;
+    MenuStep step=main_step(origin,target);
+    unsigned action=target==MAIN_QUIT?*from:(unsigned)target;
+    *from=step.from;
+    *to=step.to;
+    main_action=action;
+    main_track=step.extra;
+    return action;
+}
+
+unsigned pc_pause_move(unsigned *from,unsigned *to) {
+    int request=atomic_exchange(&pause_request,0);
+    if (!request) {
+        if (*from!=*to) pause_track=-1;
+        pause_action=*to;
+        return *to;
+    }
+    int target=request-1;
+    int origin=target==PAUSE_OPTIONS?pause_row(*from):PAUSE_OPTIONS;
+    MenuStep step=pause_step(origin,target);
+    unsigned action=target==PAUSE_OPTIONS?*from:(unsigned)step.to;
+    *from=step.from;
+    *to=step.to;
+    pause_action=action;
+    pause_track=step.extra;
+    return action;
+}
 
 // The system save can override IPL.AR after boot. Set the live projection
 // and layout together on the guest thread, just as the title's own aspect
@@ -430,7 +475,7 @@ static void bind(int code) {
 
 // Fixed front-end input. Mouse navigation uses the same edges as the
 // keyboard. Wait for the game to acknowledge a move before accepting it.
-static uint64_t taps[TWO+1], step_end, step_next, target_until;
+static uint64_t taps[PLUS+1], step_end, step_next, target_until;
 static int target=-1, target_page, click, step=-1, shortcut;
 static uint64_t dash_tap;
 static int carousel;
@@ -454,8 +499,9 @@ static void point_at(float x,float y,int pressed) {
                 navigate(x<320?K(ESCAPE):K(RETURN));
             return;
         }
-        if (x>=90 && x<552 && y>=84 && y<309) {
-            item=first_row()+(int)((y-84)/25);
+        int slot=pc_row_hit(x,y);
+        if (slot>=0) {
+            item=first_row()+slot;
             if (item<rows()) {
                 if (item!=row) queued_sound=MOVE_SOUND;
                 row=item;
@@ -491,7 +537,7 @@ static void point_at(float x,float y,int pressed) {
         if (x>=128 && x<512 && y>=105 && y<260) item=(int)((x-128)/96);
         break;
     case PAUSE_PAGE:
-        if (x>=-40 && x<=322 && y>=317 && y<439.5f) item=(int)((y-317)/24.5f);
+        if (x>=-40 && x<=322) item=pc_pause_hit(y);
         break;
     case EQUIP_PAGE:
         if (y>123 && y<251 && x>194 && x<446) item=y>190;
@@ -528,8 +574,8 @@ static int mouse_step(int page,int idx,uint64_t now) {
     if (page!=target_page || now>target_until) cancel_target();
     if (step>=0 && now<step_end) return step;
     if (target<0 || now<step_next) return -1;
-    int current=focus_quit?4:idx;
-    if (page==PAUSE_PAGE) current=focus_pause?3:idx+(idx==3);
+    int current=focus_quit?MAIN_QUIT:idx;
+    if (page==PAUSE_PAGE) current=focus_pause?PAUSE_OPTIONS:pause_row(idx);
     if (target==current) {
         int go=click;
         cancel_target();
@@ -561,6 +607,28 @@ int pc_menu_pad(int action) {
         0,0,0,0,P(START),P(BACK)};
     return (unsigned)action<SDL_arraysize(fixed)?fixed[action]:0;
 }
+// Status retains its original settings slot. The Adventure pages listen
+// for Wii Plus, also used for Pause in gameplay. Fixed menu navigation
+// takes priority over conflicting assignments.
+int pc_status_binding(int pad) {
+    int code=config.binding[pad][MINUS];
+    if (!code) return 0;
+    if (pad) {
+        if (code==pc_menu_pad(TWO) || code==pc_menu_pad(ONE) ||
+            (code>=P(DPAD_UP) && code<=P(DPAD_RIGHT)) ||
+            (code>=NEG(LEFTX) && code<=POS(LEFTY))) return defaults.binding[1][MINUS];
+    } else if (code==K(RETURN) || code==K(KP_ENTER) || code==K(ESCAPE) ||
+               (code>=K(RIGHT) && code<=K(UP))) return defaults.binding[0][MINUS];
+    return code;
+}
+
+// Older profiles saved Back for Status while the menu still accepted
+// Start. Keep both inputs usable without rewriting the saved binding.
+static int status_button(int code) {
+    int binding=pc_status_binding(code>=PAD);
+    return binding==code || (binding==P(BACK) && code==P(START));
+}
+
 void pc_event(const SDL_Event *e) {
     int code=0, key=0;
     switch (e->type) {
@@ -575,7 +643,8 @@ void pc_event(const SDL_Event *e) {
         last_pad=0;
         code=MOUSE+e->button.button;
         if (e->button.button==3 && menu && !capturing) { key=K(ESCAPE); break; }
-        if (!capturing && !pc_in_game() && e->button.button==1) {
+        if (!capturing && !pc_in_game() && e->button.button==1 &&
+            !(pc_status_prompt() && code==pc_status_binding(0))) {
             point_at(e->button.x,e->button.y,1);
             return;
         }
@@ -642,8 +711,9 @@ void pc_event(const SDL_Event *e) {
         if (menu) close_menu();
         else shortcut=1;
     } else if (menu) navigate(key);
-    else if (!pc_in_game() && SDL_GetTicks()>=suppress && key) {
-        int action=key==K(UP)?UP:key==K(DOWN)?DOWN:key==K(LEFT)?LEFT:key==K(RIGHT)?RIGHT:
+    else if (!pc_in_game() && SDL_GetTicks()>=suppress && code) {
+        int action=pc_status_prompt() && status_button(code)?PLUS:
+            key==K(UP)?UP:key==K(DOWN)?DOWN:key==K(LEFT)?LEFT:key==K(RIGHT)?RIGHT:
             key==K(RETURN)||key==K(KP_ENTER)?TWO:key==K(ESCAPE)?ONE:-1;
         if (action>=0) taps[action]=SDL_GetTicks()+70;
     }
@@ -756,6 +826,8 @@ void pc_controls(void) {
     uint32_t mask=0, pressed=0;
     int page=native_page(), idx=native_index(page);
     int playing=pc_in_game();
+    int status=!playing && pc_status_prompt();
+    if (!status) taps[PLUS]=0;
     // SDL generates the first directional press. Repeat only the long
     // numeric selector, where single-stepping can take up to 50 presses.
     static int repeat_dir;
@@ -787,13 +859,22 @@ void pc_controls(void) {
     static const int axis[]={NEG(LEFTY),POS(LEFTY),NEG(LEFTX),POS(LEFTX)};
 
     for (int i=0;i<ACTIONS;i++) {
-        if (enabled && !playing && i<=MINUS) {
+        if (enabled && status && (i==PLUS || i==MINUS)) {
+            state[i]=i==PLUS && (now<taps[PLUS] || level(pc_status_binding(0),now) ||
+                                 level(pc_status_binding(1),now) ||
+                                 (status_button(P(START)) && level(P(START),now)));
+        } else if (enabled && !playing && i<=MINUS) {
             state[i]=i==simulated || (i<=TWO && now<taps[i]) ||
                 level(fixed_key[i],now) || level(pc_menu_pad(i),now) ||
                 (i<=RIGHT && level(axis[i],now)>.4f);
         } else if (enabled && playing) {
             int key_action=i==STEER_L?STEER_R:i==STEER_R?STEER_L:i;
             float key=level(config.binding[0][key_action],now), pad=level(config.binding[1][i],now);
+            // Shared defaults must not send both Plus and Minus on pause.
+            if (i==MINUS) {
+                if (config.binding[0][MINUS]==config.binding[0][PLUS]) key=0;
+                if (config.binding[1][MINUS]==config.binding[1][PLUS]) pad=0;
+            }
             if (i>=FLICK_L && i<=SHAKE) {
                 for (int j=THRUST;j<=PULL;j++) {
                     if (config.binding[0][j]==config.binding[0][i]) key=0;
@@ -817,8 +898,14 @@ void pc_controls(void) {
     shaking=playing && enabled && held[SHAKE];
     static int swallow;
     if (!mask) swallow=0;
-    if (page!=MAIN_PAGE) focus_quit=confirm_quit=0;
-    if (page!=PAUSE_PAGE) focus_pause=pause_move=0;
+    if (page!=MAIN_PAGE && (focus_quit || main_action>=0)) {
+        focus_quit=confirm_quit=main_request=0;
+        main_track=main_action=-1;
+    }
+    if (page!=PAUSE_PAGE && (focus_pause || pause_action>=0)) {
+        focus_pause=pause_request=0;
+        pause_track=pause_action=-1;
+    }
     focus_pc=page==OPTIONS_PAGE && idx==2;
     int up=pressed&(1<<UP), down=pressed&(1<<DOWN), accept=pressed&(1<<TWO), back=pressed&(1<<ONE);
     if (!menu && (page==OPTIONS_PAGE || page==PAUSE_PAGE) &&
@@ -834,9 +921,9 @@ void pc_controls(void) {
             if (back || up || down || (pressed&((1<<LEFT)|(1<<RIGHT)))) {
                 if (!confirm_quit) {
                     focus_quit=0;
-                    swallow=!((up && idx<2) || (down && idx>=2));
-                } else swallow=1;
-                if (swallow) queued_sound=back || confirm_quit?BACK_SOUND:MOVE_SOUND;
+                    main_request=1+main_return(idx,up,down);
+                } else queued_sound=BACK_SOUND;
+                swallow=1;
                 confirm_quit=0;
             } else if (accept) {
                 if (confirm_quit) quitting=1;
@@ -845,15 +932,17 @@ void pc_controls(void) {
             }
         } else if ((down && idx>=2) || (up && idx<2)) {
             focus_quit=swallow=1;
-            queued_sound=MOVE_SOUND;
+            main_request=1+MAIN_QUIT;
         }
     } else if (!menu && page==PAUSE_PAGE) {
         if (focus_pause && (up || down || back)) {
             focus_pause=0;
-            swallow=back || (up && idx==2) || (down && idx==3);
-            if (swallow) pause_move=1;
-        } else if ((up && idx==3) || (down && idx==2)) {
-            focus_pause=swallow=pause_move=1;
+            int target=back?pause_row(idx):up?PAUSE_STATUS:PAUSE_QUIT;
+            pause_request=1+target;
+            swallow=1;
+        } else if ((up && idx==PAUSE_OPTIONS) || (down && idx==PAUSE_STATUS)) {
+            focus_pause=swallow=1;
+            pause_request=1+PAUSE_OPTIONS;
         }
     }
     shortcut=0;
@@ -915,7 +1004,9 @@ void pc_controls(void) {
     connected=0;
 }
 
-const char *label(int code) {
+const char *label(int code) { return pc_binding_label(code,family); }
+
+const char *pc_binding_label(int code,int family) {
     static const char *face[][4]={{"A","B","X","Y"},{"Cross","Circle","Square","Triangle"},{"B","A","Y","X"}};
     static const char *pad[][11]={
         {"View","Guide","Menu","LS","RS","LB","RB","Up","Down","Left","Right"},

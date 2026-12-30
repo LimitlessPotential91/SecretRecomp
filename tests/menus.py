@@ -55,10 +55,12 @@ JumpAccept=J
             else:
                 raise RuntimeError("Did not reach the main menu using the south button")
             # From Adventure, move up to Quit, then down to return.
+            cue = "a9000300@80177970"
+            before = report.read_text().count(cue)
             press("dpad_up")
             press("dpad_down")
-            if "a9000300@00000000" not in report.read_text():
-                raise RuntimeError("Quit to Desktop did not request a cursor sound")
+            if report.read_text().count(cue) != before + 2:
+                raise RuntimeError("Expected one native cursor sound per move to and from Quit")
             # Accept on Party must leave the cursor there. Moving down
             # should still open Options in a single step.
             press("dpad_right")

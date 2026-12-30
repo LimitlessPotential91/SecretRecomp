@@ -101,7 +101,9 @@ After building, select **Play** in the builder. Alternatively, launch `./build/S
 
 Choose **Options → PC Settings** below Voice Settings. During a mission, select **Options** between Status and Quit on the pause screen. **F1** also opens the PC page from Options or pause. Back or Save and Return writes `build/PCSettings.ini`. Older numeric and named profiles migrate on launch. Quit to Desktop is below Special Book and asks for a second selection.
 
-Menu navigation stays independent of gameplay bindings. Use the arrows, Enter and Escape, or the D-pad or left stick with A and B (Cross and Circle on PlayStation). Move the mouse over a row and left-click to select. Use the mouse wheel to scroll PC settings. The mouse steers the original cursor through recognized menu layouts. Some secondary screens only accept clicks on the current selection.
+Menu navigation uses fixed direction, accept and back controls. Use the arrows, Enter and Escape, or the D-pad or left stick with A and B (Cross and Circle on PlayStation). Move the mouse over a row and left-click to select. Use the mouse wheel to scroll PC settings. The mouse steers the original cursor through recognized menu layouts. Some secondary screens only accept clicks on the current selection.
+
+To open **Status** on the world map, mission list or **Are You Ready?** screen, press **Tab** or the controller's Start equivalent. After Status opens, press the same button again or use Back to dismiss it. You can rebind Status in PC Settings. A saved Back binding still works alongside Start. The prompt shows the saved binding unless it conflicts with fixed menu controls, in which case the default shortcut applies.
 
 ## Controls
 
@@ -113,7 +115,8 @@ Menu navigation stays independent of gameplay bindings. Use the arrows, Enter an
 | Brake | Left Shift | East face button |
 | Walk backwards | Q | Left trigger |
 | Speed Break / Time Break | Up / Down | D-pad up / down |
-| Pause / Status | Enter / Tab | Start / Back |
+| Pause during gameplay | Enter | Start (Xbox Menu, PlayStation Options, Switch +) |
+| Status on the map, mission list and Are You Ready? | Tab | Start (Xbox Menu, PlayStation Options, Switch +) |
 | Lean | W / S | Left stick vertical |
 | Quick left / right | Z / C | Left / right bumper |
 | Swing up / down | R / F | Assign in settings |
@@ -140,7 +143,7 @@ Optional gyro mode requires an SDL controller and driver that expose motion sens
 - Render Scale offers Native, Quality, Balanced, Performance and Ultra Performance. The reduced-resolution presets disable separate AA and scale the result to the output using the presentation sampler. AMD FSR 3 is unimplemented.
 - At Native scale choose Off, FXAA or TAA. 4× SSAA is available through 960p. 4× MSAA requires OpenGL and hardware support.
 - VSync is between Render Scale and Frame Rate Limiter. It starts off and can be changed while playing. When enabled, the display refresh rate can limit presentation even if the limiter is set to Unlimited.
-- Frame Rate Limiter supports 30, 60, 120 and Unlimited. Gameplay still advances at 30 Hz. At 60 and 120 the renderer draws one or three intermediate views per game tick. These include projected shadows, scenery, animated models, moving sprites and the homing reticle. Unlimited selects views by elapsed time since each set became available. A 144 Hz display can show repeated views because the renderer produces at most 120 distinct views per second.
+- Frame Rate Limiter supports 30, 60, 120 and Unlimited. Gameplay still advances at 30 Hz. At 60 and 120 the renderer draws one or three intermediate views per game tick. These include projected shadows, scenery, animated models, moving sprites, the homing reticle and compatible menu animation. Unlimited selects views by elapsed time since each set became available. A 144 Hz display can show repeated views because the renderer produces at most 120 distinct views per second.
 - Scene cuts, newly visible objects, some effects and menu animations can move at the original rate. If a scene needs an immediate graphics read, the game can skip interpolation for that frame. Extra views increase GPU work and memory use. Use the 30 fps option for the lowest cost. Only TAA mixes colour from another frame.
 - **FPS Overlay** shows display and game rates, process CPU and RAM, and device GPU usage where available. GPU usage displays N/A if the driver exposes no supported counter.
 - **Debug Menu → Performance Logging** writes CSV files in `~/.config/SecretRecomp` (on Windows, under the user profile if HOME is unset). Each file contains per-frame timing, draw and transfer counts, shader activity, scene estimates, recent file and sound requests, input events and resource usage. Switch logging off before collecting the file.
@@ -166,7 +169,7 @@ Open **PC Settings → Debug Menu**. All three overrides start off. All Missions
 
 ## Checking interpolation
 
-Both rendering backends replay the same recorded GX draws. Only the positions and corresponding transforms of matched objects change between ticks. The game still controls input, collision, animation, spawning and visibility. The renderer draws the original view last, with its original depth and sampling state.
+Both rendering backends replay the same recorded GX draws. Matched objects can change position and transform between ticks. Matched menu strips can also change opacity. The game still controls input, collision, animation, spawning and visibility. The renderer draws the original view last, with its original depth and sampling state.
 
 | Draw type | Behaviour between game ticks |
 | --- | --- |
@@ -175,9 +178,10 @@ Both rendering backends replay the same recorded GX draws. Only the positions an
 | Batched weather | Match by batch layout and slot. Reject unusually large jumps when drops wrap around the weather volume. |
 | Scenery, models and other connected geometry | Keep pieces that share a camera together when distinct draws agree on the previous view. Track shadow projections per surface. Preserve skinned vertices and connected strips. |
 | Homing reticle | Move matching pieces together. A target switch or missing reticle breaks continuity. |
-| HUD counters, prompts, menus, movies, wipes and full-screen effect passes | Use the current game draw. These include text, control glyphs, cursor highlights and tutorial overlays. |
+| [Menu selection and positioning](MENUS.md) | Move matching strip corners and fade vertex opacity between adjacent ticks of the same page and aspect. Keep the current text, texture frame and selection. |
+| HUD counters, prompts, movies, wipes and full-screen effect passes | Use the current game draw. These include control glyphs and tutorial overlays. |
 
-Missing history, incompatible draws, large jumps and immediate graphics reads can leave an effect at the original rate. Matching is approximate when identical effects cross or a particle slot is reused. Pause, backend changes and leaving the 3D scene discard history.
+Missing history, incompatible draws, large jumps and immediate graphics reads can leave an effect at the original rate. Matching is approximate when identical effects cross or a particle slot is reused. Pause, backend changes and leaving the 3D scene discard gameplay history. A page or aspect change breaks menu continuity.
 
 See the [rendering audit](RENDERING.md) for the Sand Oasis and countdown comparisons, test conditions and remaining platform checks.
 

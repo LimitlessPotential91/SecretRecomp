@@ -130,12 +130,32 @@ def patch_title(folder):
         ("part0048.c", "cpu.lr = 0x8019ebd8u; f_80084770();", aspect.format("cpu.r[4]")),
         ("part0044.c", audio + "0);", aspect.format("-1")),
         ("part0023.c", audio + "1);", aspect.format("-1")),
-        # Run the normal pause transition (including its sound and flame
-        # animation) when a PC row move leaves the native row unchanged.
-        ("part0023.c", "L_800f144c:;\ncpu.r[3] = (uint32_t)(int8_t)cpu.r[31];\n"
-                       "cpu.r[0] = rd8((cpu.r[30] + 32));\ncpu.r[0] = (uint32_t)(int8_t)cpu.r[0];\n"
-                       "cpu.cr[0] = cr_compare((int32_t)cpu.r[3], (int32_t)cpu.r[0]);",
-         " extern int pc_pause_move(void); if (pc_pause_move()) cpu.cr[0]=0;"),
+        # Status is drawn separately above all Adventure pages. The open
+        # branch unhides its root before playing the entry clip. Pair that
+        # with the native hide operation only after the exit clip finishes,
+        # before restoring the saved parent state (map, mission or Ready).
+        ("part0043.c", "L_80179230:;",
+         " { Cpu saved=cpu; cpu.r[3]=cpu.r[29]+920; f_8017972c();"
+         " cpu.r[4]=1; f_8023dd4c(); cpu=saved; }"),
+        # Let the title bind its usual source/destination clips and sound.
+        # Restore the action ID before it can be used by the next input.
+        ("part0043.c", "L_80177950:;\ncpu.r[0] = rd32((cpu.r[13] + -18608));",
+         " extern unsigned pc_main_move(unsigned*,unsigned*);"
+         " unsigned pc_action=pc_main_move(&cpu.r[30],&cpu.r[0]);"
+         " wr32(cpu.r[13]-18608,cpu.r[0]);"),
+        ("part0043.c", "cpu.lr = 0x80177a4cu; f_80146fc8();",
+         " wr32(cpu.r[13]-18608,pc_action);"),
+        ("part0023.c", "L_800f144c:;",
+         " extern unsigned pc_pause_move(unsigned*,unsigned*);"
+         " unsigned pc_previous=rd8(cpu.r[30]+32);"
+         " unsigned pc_action=pc_pause_move(&pc_previous,&cpu.r[31]);"),
+        ("part0023.c", "unsigned pc_action=pc_pause_move(&pc_previous,&cpu.r[31]);\n"
+         "cpu.r[3] = (uint32_t)(int8_t)cpu.r[31];\ncpu.r[0] = rd8((cpu.r[30] + 32));",
+         " cpu.r[0]=pc_previous;"),
+        ("part0023.c", "cpu.lr = 0x800f1520u; f_8023f784(); }\n"
+         "cpu.r[3] = (uint32_t)(int8_t)cpu.r[31];\ncpu.r[0] = rd8((cpu.r[30] + 32));",
+         " cpu.r[0]=pc_previous;"),
+        ("part0023.c", "cpu.lr = 0x800f15a8u; f_800bb7f0();", " cpu.r[31]=pc_action;"),
         # Mounted catapult. Give the original angle integrator its pull
         # target, then test the launch button at the normal release branch.
         ("part0018.c", "cpu.lr = 0x800cee48u;",
@@ -198,6 +218,9 @@ def patch_title(folder):
          event("Results XP setup") + query + " if (pc_overrides()>>8) { wr32(cpu.r[29]+12,0);"
          " wr32(cpu.r[29]+16,0); wr32(cpu.r[29]+20,0); }"),
     ]
+    part = folder / "part0023.c"
+    put(part, part.read_text(encoding="utf8").replace(
+        " extern int pc_pause_move(void); if (pc_pause_move()) cpu.cr[0]=0;", ""))
     for name, anchor, suffix in hooks:
         code = anchor + suffix
         part = folder / name
