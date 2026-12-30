@@ -24,7 +24,7 @@ Secret Recomp is currently in active development. Bugs, crashes, graphical issue
 | Platform | Testing status |
 |---|---|
 | Linux | 🟡 Experimental |
-| Windows | Tested under Wine on Linux. Native Windows testing is still needed. |
+| Windows | Launcher startup and compiler setup passed on [Windows Server 2022](https://github.com/LimitlessPotential91/SecretRecomp/actions/runs/52864303522). The game ran under Wine. Windows 10/11 game tests remain open. |
 
 ### Game mode compatibility
 
