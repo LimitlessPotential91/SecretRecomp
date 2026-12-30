@@ -61,27 +61,46 @@ def tree(folder):
 
 def runtime_sources():
     archives = {}
+    controls = sha256()
     for name, (_, digest) in fetch.SOURCES.items():
         path = fetch.verified(fetch.CACHE / name, digest)
         # The upstream mimalloc source release also contains prebuilt Windows
         # injection utilities. Linux relinking needs none of its bin/ directory.
+        strip_examples = name.startswith(("mimalloc-", "zstd-"))
         filtered = BytesIO()
         with tarfile.open(path) as src, tarfile.open(fileobj=filtered, mode="w") as clean:
             for member in src:
+                path_parts = Path(member.name)
+                compliance.require(not path_parts.is_absolute() and ".." not in path_parts.parts
+                                   and not member.isdev(), f"Unsafe runtime source entry in {name}")
+                if member.issym() or member.islnk():
+                    tarfile.data_filter(member, "/kit")
                 if name.startswith("mimalloc-") and Path(member.name).parts[1:2] == ("bin",):
                     continue
                 stream = src.extractfile(member) if member.isfile() else None
                 if stream:
-                    signature = stream.read(4)
+                    payload = stream.read()
+                    # Preserve the original libfuse archive (including Doxygen
+                    # controls) for upstream verification in the relink script.
+                    if member.name.startswith("fuse-3.15.0/doc/html/") and member.name.endswith(".png"):
+                        controls.update(sha256(payload).digest())
+                        continue
+                    if strip_examples and (member.name.endswith(".png") or
+                                           member.name == "zstd-1.5.6/tests/gzip/hufts-segv.gz"):
+                        continue
+                    compliance.check_payload(member.name, payload)
+                    signature = payload[:4]
                     compliance.require(not signature.startswith((b"MZ", b"\x7fELF", b"PK\x03", b"!<ar")),
                                        f"Unexpected binary in {name}")
                     stream.seek(0)
-                if name.startswith("mimalloc-"):
+                if strip_examples:
                     clean.addfile(member, stream)
-        if name.startswith("mimalloc-"):
+        if strip_examples:
             archives[name.removesuffix(".gz")] = filtered.getvalue()
         else:
             archives[name] = path.read_bytes()
+    compliance.require(controls.hexdigest() == "14c3c19a1d6af633e508ce193053ac1051bf1539119ff633a8a2f674df58d4e4",
+                       "Unexpected libfuse documentation images")
     return archives
 
 
@@ -92,7 +111,40 @@ def reproducible_stub(path):
     pe, = struct.unpack_from("<I", data, 0x3c)
     compliance.require(data[:2] == b"MZ" and data[pe:pe+4] == b"PE\0\0", "Invalid Windows stub")
     struct.pack_into("<I", data, pe + 8, 0)
+    compliance.check_payload("Windows stub", data)
+    compliance.require(b"msvcrt" not in data.lower() and b"ucrtbase" not in data.lower(),
+                       "Unexpected CRT dependency in Windows stub")
     return data
+
+
+def unpack_python(archive_path, root):
+    with tarfile.open(archive_path) as archive:
+        archive.extractall(root, members=(m for m in archive if private_python(m)), filter="data")
+    for name, data in tree(root).items():
+        if isinstance(data, bytes):
+            compliance.check_payload(name, data)
+
+
+def build_windows(work, dest, files, compiler, interpreter):
+    with ZipFile(compiler) as wheel:
+        wheel.extractall(work)
+    zig = work / ("ziglang/zig.exe" if os.name == "nt" else "ziglang/zig")
+    zig.chmod(0o755)
+    stub = work / "stub.exe"
+    stub_source = work / "windows.c"
+    stub_source.write_bytes(files["launcher/windows.c"])
+    # Embed the same signed-installer check used by the source builder.
+    script = files["launcher/vc.ps1"].decode("utf8")
+    (work / "vc_setup.h").write_text("#define VC_SETUP L" + json.dumps(script) + "\n")
+    env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=str(work / "global"), ZIG_LOCAL_CACHE_DIR=str(work / "cache"))
+    subprocess.run([zig, "cc", "-target", "x86_64-windows-gnu", "-Os", "-s", "-nostdlib",
+                    "-isystem", zig.parent / "lib/libc/include/any-windows-any", "-Wl,--subsystem,windows", "-lkernel32",
+                    stub_source, "-luser32", "-o", stub], env=env, check=True)
+    unpack_python(interpreter, work / "win")
+    windows = tree(work / "win")
+    compliance.require(all(n.startswith("python/") and isinstance(v, bytes) for n, v in windows.items()),
+                       "Unexpected Windows payload")
+    write_zip(dest / EXE, files | windows, reproducible_stub(stub))
 
 
 def build(work, dest, files):
@@ -104,27 +156,9 @@ def build(work, dest, files):
     write_zip(dest / RELINK, {**sources, **notices, "relink.sh": files["launcher/relink.sh"]})
     # Never trust previously expanded caches. Both platforms get the actual
     # project source including the stub, build scripts, notices and licences.
-    with ZipFile(inputs["zig.zip"]) as wheel:
-        wheel.extractall(work)
-    zig = work / "ziglang/zig"
-    zig.chmod(0o755)
-    stub = work / "stub.exe"
-    stub_source = work / "windows.c"
-    stub_source.write_bytes(files["launcher/windows.c"])
-    # Embed the same signed-installer check used by the source builder.
-    script = files["launcher/vc.ps1"].decode("utf8")
-    (work / "vc_setup.h").write_text("#define VC_SETUP L" + json.dumps(script) + "\n")
-    env = dict(os.environ, ZIG_GLOBAL_CACHE_DIR=str(work / "global"), ZIG_LOCAL_CACHE_DIR=str(work / "cache"))
-    subprocess.run([zig, "cc", "-target", "x86_64-windows-gnu", "-Os", "-s", "-Wl,--subsystem,windows",
-                    stub_source, "-luser32", "-o", stub], env=env, check=True)
+    build_windows(work, dest, files, inputs["zig.zip"], inputs["win.tgz"])
     app = work / "linux"
-    for platform in ("win", "linux"):
-        with tarfile.open(inputs[platform + ".tgz"]) as archive:
-            archive.extractall(work / platform, members=(m for m in archive if private_python(m)), filter="data")
-    windows = tree(work / "win")
-    compliance.require(all(n.startswith("python/") and isinstance(v, bytes) for n, v in windows.items()),
-                       "Unexpected Windows payload")
-    write_zip(dest / EXE, files | windows, reproducible_stub(stub))
+    unpack_python(inputs["linux.tgz"], app)
 
     for name, data in (files | {"AppRun": files["launcher/AppRun"], "secret.desktop": DESKTOP,
                                 "secret.svg": ICON}).items():
@@ -137,6 +171,7 @@ def build(work, dest, files):
     subprocess.run(["mksquashfs", app, fs, "-root-owned", "-noappend", "-no-progress", "-comp", "zstd",
                     "-no-xattrs", "-all-time", "0", "-mkfs-time", "0", "-processors", "1", "-quiet"], check=True)
     runtime = inputs["runtime"].read_bytes()
+    compliance.check_payload("AppImage runtime", runtime)
     image = dest / IMAGE
     image.write_bytes(runtime + fs.read_bytes())
     image.chmod(0o755)
@@ -179,6 +214,7 @@ def main():
         if args.check or args.release:
             compare(args.check or args.release, dest)
             if args.release:
+                compliance.committed(files)
                 compliance.release_gate(files)
         else:
             OUT.mkdir(exist_ok=True)

@@ -1,17 +1,19 @@
 """Unofficial SecretRecomp builder. Use only game data you are authorised to copy
-and translate. Choose an extracted USA revision 0 game folder. See LEGAL.md."""
+and translate. Choose USA revision 0 game files. See LEGAL.md."""
 import argparse
 import hashlib
 import os
 from pathlib import Path
 import queue
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import threading
 import tempfile
 
+import external
 import integrate
 import installation
 import dependencies as deps
@@ -29,7 +31,7 @@ BUILD = WORK / "build"
 OUT = ROOT / "build"
 DISC = OUT / "game"
 REV = installation.REV
-VERSION = "0.2.8-alpha"
+VERSION = "0.2.9-alpha"
 DOL = "3d74fec5c8b80c035feb1b9adda54563548f6cb5c1c8d7d80c1fda6d680443dd"
 WINDOWS = sys.platform == "win32"
 EXT = ".exe" if WINDOWS else ""
@@ -78,7 +80,7 @@ def run(command, cwd=ROOT, log=None):
         if not Path(cwd).is_dir():
             raise RuntimeError(f"Missing working directory {cwd}")
         cmd = [executable(command[0], env), *command[1:]]
-        stream.write(subprocess.list2cmdline(cmd) + "\n")
+        stream.write(redact(subprocess.list2cmdline(cmd)) + "\n")
         stream.flush()
         try:
             proc = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
@@ -89,6 +91,7 @@ def run(command, cwd=ROOT, log=None):
         first_error = []
         last = []
         for line in proc.stdout:
+            line = redact(line)
             stream.write(line)
             stream.flush()
             last = last[-8:] + [line]
@@ -104,6 +107,22 @@ def run(command, cwd=ROOT, log=None):
             raise RuntimeError(f"{cmd[0]} failed ({proc.returncode})\n{details}\nSee .local/build.log for details.")
 
 
+def ninja_argument(path):
+    # Build files have a second layer of expansion before shell/Win32 parsing.
+    value = str(path)
+    if any(ch in value for ch in "\r\n\0"):
+        raise ValueError("Move the installation to a path without line breaks.")
+    quoted = '"' + value + '"' if WINDOWS else shlex.quote(value)
+    return quoted.replace("$", "$$")
+
+
+def redact(text):
+    text = re.sub(r"(?i)(https?://)[^/\s]*@", r"\1[redacted]@", text)
+    text = re.sub(r"(?i)(https?://[^\s?]+)\?[^\s]+", r"\1?[redacted]", text)
+    return re.sub(r"(?i)\b(authorization|token|password|secret|api[_-]?key)[:=]\s*(?:bearer )?[^\s]+",
+                  r"\1=[redacted]", text)
+
+
 def windows_rules(text, prefix):
     # Set the feature guard before *any* forced or indirect Vulkan include.
     text = text.replace("-DGX_WITH_VULKAN", "-DVK_ENABLE_BETA_EXTENSIONS -DGX_WITH_VULKAN")
@@ -114,27 +133,24 @@ def windows_rules(text, prefix):
     return text.replace("-lwinmm", "-lwinmm -lpsapi")
 
 
-def prepare(log, auto=False, legacy=False):
+def prepare(log, auto=False):
     LOCAL.mkdir(exist_ok=True)
-    if legacy:
-        (LOCAL / "build.log").write_text("")
     log("Checking build dependencies")
-    problems = deps.missing(MSYS, environment(), legacy)
+    problems = deps.missing(MSYS, environment())
     if WINDOWS:
         try:
             import tkinter
         except ImportError:
             raise RuntimeError("Missing Python Tkinter. Install Python with Tcl/Tk support.")
         pending = MSYS.parent / ".secret-recomp-setup"
-        if auto and (problems or pending.exists() or (legacy and not (MSYS / "bin/7z.exe").exists())):
-            deps.install_windows(MSYS, run, log, legacy)
+        if auto and (problems or pending.exists()):
+            deps.install_windows(MSYS, run, log)
     elif auto and problems:
-        deps.install_linux(LOCAL, run, log, legacy)
-    problems = deps.missing(MSYS, environment(), legacy)
+        deps.install_linux(LOCAL, run, log)
+    problems = deps.missing(MSYS, environment())
     if problems:
         raise RuntimeError("Missing dependencies: " + ", ".join(problems) + ". See README.md.")
-    tools = ["clang", "ninja"] + (["git"] if legacy else [])
-    for name in tools:
+    for name in ("clang", "ninja"):
         run([name, "--version"])
     if WINDOWS:
         run([MSYS / "bin/llvm-objdump.exe", "--version"])
@@ -166,18 +182,22 @@ def compile_game(log, upstream, disc=DISC, out=OUT, progress=None):
     run([PYTHON, "-E", "-B", upstream / "translate/build_file.py", BUILD, "vulkan,opengl"])
     ninja = BUILD / "build.ninja"
     text = ninja.read_text(encoding="utf8")
-    # Quote the embedding tool and interpreter for workspaces containing spaces.
-    text = text.replace(f'{PYTHON.as_posix()} {(upstream / "translate/embed.py").as_posix()}',
-                        f'"{PYTHON.as_posix()}" "{(upstream / "translate/embed.py").as_posix()}"')
-    prefix = environment().get("SDL3_PREFIX")
-    if prefix and " " in prefix:
-        for sub in ("include", "lib64", "lib"):
-            path = f"{prefix}/{sub}"
-            text = text.replace(path + " ", f'"{path}" ')
+    python = PYTHON.resolve().as_posix()
+    embed = (upstream / "translate/embed.py").resolve().as_posix()
+    command = next((line for line in text.splitlines() if line.endswith(" $in $out $symbol")), None)
+    if not command:
+        raise RuntimeError("Unexpected embedding rule in the verified engine.")
+    text = text.replace(command, f"  command = {ninja_argument(python)} {ninja_argument(embed)} $in $out $symbol")
     if WINDOWS:
         text = windows_rules(text, MSYS)
         clang = (MSYS / "bin/clang.exe").as_posix()
-        text = text.replace("command = " + clang, f'command = "{clang}"')
+        text = text.replace("command = " + clang, "command = " + ninja_argument(clang))
+    else:
+        env = environment()
+        for prefix in filter(None, (env.get("SDL3_PREFIX"), env.get("VULKAN_SDK"), str(Path.home() / ".local"))):
+            for sub in ("include", "lib64", "lib"):
+                path = f"{prefix}/{sub}"
+                text = text.replace(path + " ", ninja_argument(path) + " ")
     if not WINDOWS and deps.shaderc_shared(environment()):
         text = text.replace(" -lshaderc ", " -lshaderc_shared ")
     # Preserve the Windows import library's executable name.
@@ -217,36 +237,56 @@ class Cancelled(Exception):
     pass
 
 
-def build(folder, log=print, auto=False, cancel=None):
+def build(folder, log=print, auto=False, cancel=None, *, tool=None, paired=None):
     if sys.version_info < (3, 10):
         raise RuntimeError("Python 3.10 or later with Tkinter is required.")
 
     def step(message):
         if cancel and cancel.is_set():
             raise Cancelled()
-        log(message)
+        if message is not None:
+            log(message)
 
     with installation.exclusive(LOCAL):
         installation.recover(LOCAL, OUT)
         report = LOCAL / "build.log"
         report.write_text("", encoding="utf8")
         try:
-            step("Checking your game folder")
-            source = DISC if folder is None else folder.resolve()
-            names = installation.game_files(source)
-            check_game(source)
-            existing = source.samefile(DISC) if DISC.is_dir() else False
+            step("Checking your game")
+            source = DISC if folder is None else folder.absolute()
+            pending = LOCAL / "pending-install"
+            staged = pending / "new"
+            staged.mkdir(parents=True)
+            importing = False
+            if source.is_file():
+                image = source
+                source = external.paired_folder(image, paired)
+                if source is None:
+                    if DISC.exists():
+                        raise ValueError("Use Play or Rebuild from local files for the existing installation.")
+                    if shutil.disk_usage(LOCAL).free < external.RVZ_SIZE + 2 * installation.GAME_SIZE:
+                        raise OSError("Not enough space for RVZ staging. Free at least 11 GB or use a folder.")
+                    source = external.extract(image, LOCAL, pending, step, tool)
+                    importing = True
+                else:
+                    step("Verifying the extracted folder paired with your image")
+            elif paired is not None:
+                raise ValueError("Choose an ISO or RVZ to pair with the extracted folder.")
+            existing = DISC.is_dir() and source.is_dir() and source.samefile(DISC)
             if not existing and DISC.exists():
                 raise ValueError(f"Use Rebuild from local files for the existing installation. "
                                  f"To replace it, first move {DISC} somewhere safe.")
-            if not existing and (LOCAL.resolve().is_relative_to(source) or source.is_relative_to(LOCAL.resolve())):
+            if not existing and not importing and (LOCAL.resolve().is_relative_to(source.resolve())
+                                                   or source.resolve().is_relative_to(LOCAL.resolve())):
                 raise ValueError("Choose an extracted game outside the launcher's private tools directory.")
+            names = installation.game_files(source)
+            check_game(source)
             if not existing and sum((source / name).stat().st_size for name in names) > shutil.disk_usage(LOCAL).free:
                 raise OSError(f"Not enough space to copy your game. Free space on {ROOT} and retry.")
-            staged = LOCAL / "pending-install/new"
-            staged.mkdir(parents=True)
             game = source if existing else staged / "game"
             installation.verify(source, names, step, None if existing else game)
+            if importing:
+                shutil.rmtree(source)
             step("Checking setup")
             prepare(step, auto)
             step("Checking runtime and translator files")
@@ -258,7 +298,7 @@ def build(folder, log=print, auto=False, cancel=None):
             log(f"Ready   {OUT / PROGRAM}")
         except BaseException as exc:
             with report.open("a", encoding="utf8") as stream:
-                stream.write(f"{type(exc).__name__}: {exc}\n")
+                stream.write(redact(f"{type(exc).__name__}: {exc}\n"))
             raise
         finally:
             installation.recover(LOCAL, OUT)
@@ -316,6 +356,7 @@ class Warmup:
                     self.cancel()
                 try:
                     for line in proc.stdout:
+                        line = redact(line)
                         log.write(line)
                         match = re.fullmatch(r"SR-WARM (\w+) (\d+) (\d+)", line.strip())
                         if not match:
@@ -354,7 +395,7 @@ class Warmup:
         return result
 
 
-def gui(image_builder=None, image_picker=None):
+def gui():
     import tkinter as tk
     from tkinter import filedialog, messagebox, ttk
     win = tk.Tk()
@@ -364,32 +405,80 @@ def gui(image_builder=None, image_picker=None):
     body.pack(fill="both", expand=True)
     body.columnconfigure(0, weight=1)
     ttk.Label(body, text="SecretRecomp  •  Unofficial launcher", font=("TkDefaultFont", 18, "bold")).grid(sticky="w")
-    instructions = ("Choose your USA revision 0 RVZ or ISO. Legacy setup may fetch tools with Wii keys."
-                    if image_builder else
-                    "Choose the extracted folder containing sys, files and tmd.bin, then select Build Game. "
-                    "Use a complete, unmodified USA revision 0 extraction. ISO and RVZ files cannot be opened here.")
+    instructions = ("Choose a game folder or ISO/RVZ. A verified RVZ uses independently installed nodtool. "
+                    "ISO and other RVZ copies need the corresponding extracted folder. "
+                    "Folders, Rebuild and Play need no external tool.")
     ttk.Label(body, wraplength=535, text=(
         f"Sonic and the Secret Rings   •   RSRE8P   •   {VERSION}\n{instructions}\n"
         "Use only data you are authorised to copy and translate. Unaffiliated with SEGA or Nintendo."
     )).grid(columnspan=2, sticky="w", pady=(6, 18))
     path = tk.StringVar()
-    ttk.Entry(body, textvariable=path, width=55).grid(row=2, column=0, sticky="ew")
+    entry = ttk.Entry(body, textvariable=path, width=55)
+    entry.grid(row=2, column=0, sticky="ew")
+    pickers = ttk.Frame(body)
+    pickers.grid(row=2, column=1, padx=(10, 0))
 
-    def choose():
-        p = (image_picker() if image_picker else
-             filedialog.askdirectory(title="Select your extracted game folder", mustexist=True))
-        if p:
-            path.set(p)
-    browse = ttk.Button(body, text="Browse", command=choose)
-    browse.grid(row=2, column=1, padx=(10, 0))
+    def select_folder():
+        return filedialog.askdirectory(title="Select the folder containing sys, files and tmd.bin", mustexist=True)
+
+    def choose(image=False):
+        selected = (filedialog.askopenfilename(title="Choose an ISO or RVZ",
+                    filetypes=[("Game image", "*.iso *.ISO *.rvz *.RVZ")]) if image else select_folder())
+        if selected:
+            path.set(selected)
+
+    browse = ttk.Button(pickers, text="Browse folder", command=choose)
+    browse.pack(side="left")
+    image_button = ttk.Button(pickers, text="ISO / RVZ", command=lambda: choose(True))
+    image_button.pack(side="left", padx=(6, 0))
+
+    tools = ttk.LabelFrame(body, text="External tool for verified RVZ files", padding=8)
+    tools.grid(row=3, columnspan=2, sticky="ew", pady=(12, 0))
+    tools.columnconfigure(0, weight=1)
+    tool_status = tk.StringVar()
+    ttk.Label(tools, textvariable=tool_status, wraplength=400).grid(row=0, column=0, sticky="w")
+
+    def refresh_tool():
+        try:
+            tool = external.discover(LOCAL)
+            tool_status.set(f"Verified nodtool {external.VERSION}  •  {tool}" if tool else
+                            f"Missing nodtool. Obtain {external.ASSET} separately, then choose it here.")
+        except ValueError as exc:
+            tool_status.set(str(exc))
+
+    def configure():
+        selected = filedialog.askopenfilename(title=f"Select {external.ASSET}",
+                    filetypes=[("nodtool", "*.exe" if WINDOWS else "nodtool*"), ("All files", "*")])
+        if selected:
+            try:
+                external.save(LOCAL, Path(selected))
+                refresh_tool()
+            except (ValueError, OSError) as exc:
+                messagebox.showerror("Cannot use this tool", str(exc))
+
+    def reset_tool():
+        try:
+            (LOCAL / external.SETTINGS).unlink(missing_ok=True)
+            refresh_tool()
+        except OSError as exc:
+            messagebox.showerror("Cannot reset tool selection", str(exc))
+
+    select_tool = ttk.Button(tools, text="Choose tool", command=configure)
+    select_tool.grid(row=0, column=1)
+    reset = ttk.Button(tools, text="Detect again", command=reset_tool)
+    reset.grid(row=0, column=2, padx=(5, 0))
+    url = ttk.Entry(tools, width=65)
+    url.insert(0, external.UPSTREAM)
+    url.config(state="readonly")
+    url.grid(row=1, columnspan=3, sticky="ew", pady=(5, 0))
     ttk.Label(body, wraplength=535, text=(
         "Optional Vulkan warm-up prepares built-in shaders and pipelines seen during earlier play. "
         "New effects can still compile in game. OpenGL prepares its programs during Play."
-    )).grid(row=3, columnspan=2, sticky="w", pady=(14, 0))
+    )).grid(row=4, columnspan=2, sticky="w", pady=(14, 0))
     status = tk.StringVar(value="Build Game installs missing tools and may request system approval. Your game data stays local.")
-    ttk.Label(body, textvariable=status, wraplength=535, width=60).grid(row=4, columnspan=2, sticky="w", pady=14)
+    ttk.Label(body, textvariable=status, wraplength=535, width=60).grid(row=5, columnspan=2, sticky="w", pady=14)
     progress = ttk.Progressbar(body, mode="indeterminate")
-    progress.grid(row=5, columnspan=2, sticky="ew", pady=(0, 18))
+    progress.grid(row=6, columnspan=2, sticky="ew", pady=(0, 18))
     events = queue.Queue()
     job = None
     preparing = False
@@ -397,7 +486,7 @@ def gui(image_builder=None, image_picker=None):
     game = None
     closing = False
 
-    def worker(image, warmup):
+    def worker(image, warmup, paired):
         try:
             if warmup:
                 result = warmup.run(lambda *step: events.put(("progress", step)))
@@ -411,10 +500,7 @@ def gui(image_builder=None, image_picker=None):
                         events.put(("progress", (line, done, total)))
                     else:
                         events.put(("status", line))
-                if image_builder:
-                    image_builder(image, notify, auto=True)
-                else:
-                    build(image, notify, auto=True, cancel=cancelled)
+                build(image, notify, auto=True, cancel=cancelled, paired=paired)
                 result = "Build complete. Select Play to launch the game."
             events.put(("done", result))
         except Cancelled:
@@ -424,16 +510,17 @@ def gui(image_builder=None, image_picker=None):
 
     def controls(busy=False):
         ready = not busy and installed()
-        browse.config(state="disabled" if busy else "normal")
+        for widget in (entry, browse, image_button, select_tool, reset):
+            widget.config(state="disabled" if busy else "normal")
         reuse.config(state="normal" if not busy and (DISC / "sys/main.dol").is_file() else "disabled")
-        can_cancel = preparing and not image_builder
+        can_cancel = preparing
         go.config(state="normal" if can_cancel or not busy else "disabled",
                   text="Cancel build" if can_cancel else "Build Game")
         play.config(state="normal" if ready else "disabled")
         warm.config(state="normal" if ready or job else "disabled",
                     text="Cancel warm-up" if job else "Warm up Vulkan")
 
-    def start(warming=False, rebuild=False):
+    def start(warming=False, rebuild=False, paired=None):
         nonlocal job, preparing
         if preparing:
             cancelled.set()
@@ -460,7 +547,7 @@ def gui(image_builder=None, image_picker=None):
         controls(True)
         progress.config(mode="indeterminate")
         progress.start()
-        threading.Thread(target=worker, args=(None if rebuild else Path(path.get()), job), daemon=False).start()
+        threading.Thread(target=worker, args=(None if rebuild else Path(path.get()), job, paired), daemon=False).start()
 
     def launch(uncached=False):
         nonlocal game
@@ -515,6 +602,13 @@ def gui(image_builder=None, image_picker=None):
             progress.stop()
             progress.config(value=0)
             controls()
+            if isinstance(value, external.NeedFolder):
+                status.set(str(value))
+                if messagebox.askokcancel("Choose matching folder", str(value)):
+                    selected = select_folder()
+                    if selected:
+                        start(paired=Path(selected))
+                continue
             if kind == "done":
                 status.set(value or "Warm-up cancelled. You can still play.")
             elif kind == "cancelled":
@@ -529,7 +623,7 @@ def gui(image_builder=None, image_picker=None):
         win.after(50, update)
 
     buttons = ttk.Frame(body)
-    buttons.grid(row=6, column=0, sticky="w")
+    buttons.grid(row=7, column=0, sticky="w")
     go = ttk.Button(buttons, text="Build Game", command=start)
     go.pack(side="left")
     reuse = ttk.Button(buttons, text="Rebuild from local files", command=lambda: start(rebuild=True))
@@ -537,13 +631,13 @@ def gui(image_builder=None, image_picker=None):
     warm = ttk.Button(buttons, command=lambda: start(True))
     warm.pack(side="left", padx=10)
     play = ttk.Button(body, text="Play", command=launch)
-    play.grid(row=6, column=1)
+    play.grid(row=7, column=1)
 
     def show_logs():
         messagebox.showinfo("Diagnostic logs", f"Build and setup\n{LOCAL / 'build.log'}\n\n"
                             f"Optional shader warm-up\n{LOCAL / 'warmup.log'}\n\n"
                             "Remove personal paths before sharing error messages.")
-    ttk.Button(body, text="Log locations", command=show_logs).grid(row=7, sticky="w", pady=(10, 0))
+    ttk.Button(body, text="Log locations", command=show_logs).grid(row=8, sticky="w", pady=(10, 0))
     try:
         with installation.exclusive(LOCAL):
             installation.recover(LOCAL, OUT)
@@ -551,6 +645,7 @@ def gui(image_builder=None, image_picker=None):
         messagebox.showerror("Setup unavailable", str(exc))
         win.destroy()
         return
+    refresh_tool()
     controls()
     if installed():
         status.set("Game installed. Select Play. Use Rebuild from local files after updating the launcher.")
@@ -561,14 +656,18 @@ def gui(image_builder=None, image_picker=None):
     win.mainloop()
 
 
-def main(image_builder=None, description=__doc__, image_picker=None):
-    parser = argparse.ArgumentParser(description=description)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version="SecretRecomp " + VERSION)
-    parser.add_argument("input", metavar="image" if image_builder else "folder", nargs="?", type=Path)
+    parser.add_argument("input", metavar="folder-or-image", nargs="?", type=Path)
+    parser.add_argument("--tool", type=Path, help="Independently installed nodtool for verified RVZ")
+    parser.add_argument("--game-folder", type=Path, help="Pair an ISO or RVZ with its extracted game folder")
     parser.add_argument("--rebuild", action="store_true", help="Use the existing private game folder")
     parser.add_argument("--setup", action="store_true", help="Install missing dependencies before building")
     parser.add_argument("--warmup", action="store_true", help="Prepare known Vulkan shaders and pipelines without playing")
     args = parser.parse_args()
+    if (args.game_folder or args.tool) and not args.input:
+        parser.error("Tool or folder pairing requires an input image.")
     if args.input and args.rebuild:
         parser.error("Choose an input or --rebuild, not both.")
     if args.warmup:
@@ -584,12 +683,12 @@ def main(image_builder=None, description=__doc__, image_picker=None):
             parser.exit(1, f"Warm-up failed: {exc}\n")
     elif args.input or args.rebuild:
         try:
-            (image_builder or build)(args.input, auto=args.setup or PACKAGED)
+            build(args.input, auto=args.setup or PACKAGED, tool=args.tool, paired=args.game_folder)
         except (OSError, RuntimeError, ValueError) as exc:
             parser.exit(1, f"Build stopped: {exc}\n")
     else:
         try:
-            gui(image_builder, image_picker)
+            gui()
         except ImportError as exc:
             sys.exit(f"Missing Python with Tkinter ({exc}). Install Tcl/Tk or use the packaged launcher.")
 

@@ -1,5 +1,3 @@
 * text=auto eol=lf
 licenses/** -text whitespace=-trailing-space
-/legacy_disc.py export-ignore
-/tests/test_legacy_disc.py export-ignore
 /PROGRESS.md export-ignore

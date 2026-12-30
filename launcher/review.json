@@ -1,9 +1,8 @@
 {
   "blockers": [
-    "UK whole-program translation, authorisation, extraction and historical disc protection concerns",
-    "Historical corrections and residual game and icon provenance",
-    "Exact AppImage library versions and corresponding source provenance",
-    "Windows CRT and bundled component rights, native Windows setup validation"
+    "Verify corrective source and notice obligations for prior releases and outstanding hook and glyph provenance",
+    "Verify exact AppImage static library versions, Alpine modifications and corresponding sources",
+    "Confirm Windows component provenance, native first-run and packaged import tests"
   ],
   "clearance_record": null,
   "files": [
@@ -23,6 +22,7 @@
     "THIRD_PARTY_NOTICES.md",
     "builder.py",
     "dependencies.py",
+    "external.py",
     "installation.py",
     "integrate.py",
     "launcher/AppRun",
@@ -109,6 +109,7 @@
     "tests/test_builder.py",
     "tests/test_compliance.py",
     "tests/test_dependencies.py",
+    "tests/test_external.py",
     "tests/test_frametimes.py",
     "tests/test_installation.py",
     "tests/test_warmup.py",
@@ -116,22 +117,22 @@
     "tests/warmup.py"
   ],
   "locked": {
-    ".github/workflows/compliance.yml": "6081fcfe84129d57e5d4bfeb3f2368d6678144e4113d5a3b631edab884d4c61d",
+    ".github/workflows/compliance.yml": "f6f0aa13b5b907b09ae57b26a657bc388d9b5408321558bbac62569bbfdc9043",
     "Builder.bat": "611d5fe01d38a3c08954c662139ec8c480a8212980dab8dfbacd21af81cbdbc8",
     "Builder.sh": "43ede0c3ac9792163fb3a05e4dace308cba3f51d9da3c67ac44840e07d53087a",
-    "DEPENDENCIES.md": "32e7595a0daf384ca6f27bf7e83a9b15fe8cc4547249a2e11fe0e35c4c7e4452",
+    "DEPENDENCIES.md": "5e5657b0595e4f9f9c0d405c95fbe37de021ecf6b8964d1ee9cdf85796185a78",
     "LICENSE": "e57f1c320b8cf8798a7d2ff83a6f9e06a33a03585f6e065fea97f1d86db84052",
-    "THIRD_PARTY_NOTICES.md": "a2d78fe89019bd44d154de5e8f5f0a11d852bdb2df6facc90360d9426e300d99",
-    "builder.py": "0c1fca71642c924086716dce3ab82b9b5ad65acfd3d300450b57c82b79615082",
-    "dependencies.py": "683da039de5b7780408e654971d8890a626a36652dc60cbc0d75f128faa84875",
+    "THIRD_PARTY_NOTICES.md": "0d82e039e512f59bb6e10d183c014b1d3ae689a871c1e9ab786907ab5b6c172c",
+    "builder.py": "cc5839beec688f2c2778d3c56b841a17094eba2ef8f5dd31bd5c3460159bcb09",
+    "dependencies.py": "eb3ae37e96c2baff64461c1396f1460c64049191ad7591aa76a162316f54378b",
     "integrate.py": "5d49c5f4d70e505bb08be7ef1267b4d6d49cd6f844af623ab4bba18ab5b9bb82",
     "launcher/AppRun": "d447fec6180ba647c8fb73d1cc3ee60f18a33656dbfc152b9e91ee45f600207f",
-    "launcher/compliance.py": "effa1674c5b492703b88c01daef888077ab72e782b7cfdc64046a5119825b88a",
-    "launcher/fetch.py": "5d0dc206cca87d97725652cdab102f0bcd8b3e38c86c1c50a712d6444824dca8",
-    "launcher/package.py": "c018ff76129d08dbc8938e37abe82824cd61150ec5269eb92acbd60f4bd9a4a5",
+    "launcher/compliance.py": "fa5e727301f56d5cd9a55a07379336e2199582e6d5dd56dd2fa0aa68703e4c6c",
+    "launcher/fetch.py": "ad17c8b88d6caf04b4454eb481522afc700c5c91dfba44e7692f9e25257b330c",
+    "launcher/package.py": "2f71aebe697dd6c90e9730a93c0a294a02476e98db1c1e1a8dda8597827332de",
     "launcher/relink.sh": "0060ae03b1ed674bd6be8e5887282fae3885ed3dc8d0e69020d821f1232899cc",
     "launcher/vc.ps1": "123840dd75eea853e164fee8860e85594cea3cf6e246e62b9004a8a29b8463dd",
-    "launcher/windows.c": "c55ca2d54f68ab9a7328c81754d007de5b9d0e9daf66d8d0df03ffde31b8618d",
+    "launcher/windows.c": "b4de1f6ceeec0dc28ee22169be89f44a7f0730eeea9d3b1b548c5b8bc8866249",
     "licenses/font-licenses.txt": "5cf813ce581cbd1e8dc7d024f7190754842900d66300488bca6f1531fc1be86e",
     "licenses/mingw.txt": "99a69660981156c21336fdb5661f89341b013c94e4bf9e1c7467b4745718397f",
     "licenses/python/LICENSE.bdb.txt": "3bdff06e69991c94664f2ef5c5f8096f60b7dbec071756ea6cc26b445e06ec5b",
@@ -170,9 +171,10 @@
     "licenses/runtime/zstd.txt": "7055266497633c9025b777c78eb7235af13922117480ed5c674677adc381c9d8",
     "licenses/wii-recomp.md": "0b81fa27291bc81db8343b6bab0ad10661a979d95c0924304c86c23c46f48ba3",
     "licenses/zig.txt": "5c537d6853e005298a285d508cff9ac7192cea23576c840d485b2b586a7ff177",
-    "installation.py": "2a7f9ee7d222b3e01a73eae84df94b97db8e5a41f4ca6b68b4f5e18d2201d56e",
+    "installation.py": "2152f81bb304d65792b1577c4a6f8ce5d6025a7da98156ff917e043c57bb6e57",
     "launcher/engine.json": "622f2863b1d752a4d4486ea6323dc075e0b4c98f0eea175d30192ba3bf17da25",
-    ".gitattributes": "9a3ebc2ae430352fd76eff91fa4f0a8562fa4d6a8fe37af78a8465db8649a914"
+    ".gitattributes": "57c6b85959649ccf4a63d15cb94d7b6822de97021f0302e014ed090287b0a9d4",
+    "external.py": "a1498353128de2fe62903a81436d77b9c9d7250a32bb2c179972a7fd9fcf3db6"
   },
   "imports": [
     ".",
@@ -190,6 +192,7 @@
     "csv",
     "dependencies",
     "direct.h",
+    "external",
     "fcntl",
     "fetch",
     "frametimes",
@@ -209,6 +212,7 @@
     "pthread.h",
     "queue",
     "re",
+    "shlex",
     "shutil",
     "signal.h",
     "stat",
@@ -234,12 +238,7 @@
     "unittest.mock",
     "urllib.request",
     "vulkan/vulkan.h",
-    "wchar.h",
     "windows.h",
     "zipfile"
-  ],
-  "repository_only": {
-    "legacy_disc.py": "d41e256b188b1ba1f6c2651e2f9d6d0559b8e9ff53d16276282712592858297c",
-    "tests/test_legacy_disc.py": "4131c2003b8433351832cead6742f6a57204bea01e64316fad31130df7ccb0f5"
-  }
+  ]
 }

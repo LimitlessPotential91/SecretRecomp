@@ -14,6 +14,16 @@ class DependencyTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
 
+    def test_ninja_argument_and_log_redaction(self):
+        import shlex
+        path = "Games $HOME/it's & $(false)"
+        with patch.object(builder, "WINDOWS", False):
+            self.assertEqual(shlex.split(builder.ninja_argument(path).replace("$$", "$")), [path])
+            with self.assertRaises(ValueError):
+                builder.ninja_argument("unsafe\ncommand")
+        text = "https://person:private@example.test/f?auth=private Authorization: Bearer private"
+        self.assertNotIn("private", builder.redact(text))
+
     def test_windows_rules(self):
         flags = "-DGX_WITH_VULKAN -lwinmm -lvulkan-1.dll -lshaderc_shared"
         old = builder.windows_rules(flags, self.root)

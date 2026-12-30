@@ -15,6 +15,7 @@ REV = "b4ffa87a4efb188340b9a4d87008ef670b576adc"
 PINS = Path(__file__).resolve().parent / "launcher/engine.json"
 # Aggregate of UTF-8 relative names, NUL and binary SHA-256 digests, in name order.
 GAME = "d3d764471dff64c04dda87fd738b57a8f3a398aaa5443d412c005f59a85ed02e"
+GAME_SIZE = 3713571718
 SYSTEM = ("sys/boot.bin", "sys/main.dol", "sys/bi2.bin", "sys/fst.bin", "sys/apploader.img", "tmd.bin")
 
 
@@ -55,9 +56,15 @@ def regular(path, directory=False):
         raise ValueError(f"Expected ordinary files and folders without links. Check {path}.")
 
 
+def check_header(header):
+    if header[:8] != b"RSRE8P\0\0" or header[24:] != bytes.fromhex("5d1c9ea3"):
+        raise ValueError("Expected Sonic and the Secret Rings, USA (RSRE8P revision 0).")
+
+
 def game_files(folder):
     if not folder.is_dir():
         raise ValueError("Choose the extracted game folder containing sys, files and tmd.bin.")
+    regular(folder, True)
     names = list(SYSTEM)
     try:
         for name in ("sys", "files"):
@@ -68,8 +75,7 @@ def game_files(folder):
         raise ValueError(f"Incomplete game folder. Missing {error.filename}.") from error
     with (folder / "sys/boot.bin").open("rb") as stream:
         header = stream.read(28)
-    if header[:8] != b"RSRE8P\0\0" or header[24:] != bytes.fromhex("5d1c9ea3"):
-        raise ValueError("Expected Sonic and the Secret Rings, USA (RSRE8P revision 0).")
+    check_header(header)
 
     def fail(exc):
         raise exc

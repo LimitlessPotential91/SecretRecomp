@@ -10,7 +10,7 @@ jobs:
   audit:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - name: Check tracked files and run asset-free tests
@@ -30,3 +30,42 @@ jobs:
             mode=--release
           fi
           python3 launcher/package.py "$mode" .local/candidates
+
+  windows:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Build the native Windows launcher and exercise the packaged GUI
+        shell: pwsh
+        run: |
+          python -m unittest discover -s tests -p test_external.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          python -c "from launcher import compliance, fetch, package; a=fetch.obtain(fetch.WINDOWS_CI); d=fetch.CACHE/'native'; d.mkdir(); package.build_windows(d,d,compliance.source_files(),a['zig-win.zip'],a['win.tgz'])"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'Secret test & data'
+          $expected = python builder.py --version
+          $stub = Start-Process -FilePath .local/pkg/native/SecretRecompLauncher.exe -PassThru
+          $deadline = (Get-Date).AddMinutes(2)
+          do {
+            Start-Sleep -Milliseconds 500
+            $ui = Get-Process python -ErrorAction SilentlyContinue | Where-Object {
+              $_.Path -like "$env:LOCALAPPDATA\SecretRecomp\launcher-*\python\python.exe" -and $_.MainWindowTitle -eq $expected
+            }
+          } until ($ui -or $stub.HasExited -or (Get-Date) -gt $deadline)
+          if (!$ui -or !$ui.CloseMainWindow() -or !$stub.WaitForExit(30000) -or $stub.ExitCode) {
+            throw 'Native PowerShell or Tk startup failed'
+          }
+      - name: Prepare and verify a fresh private compiler without game data
+        shell: pwsh
+        run: |
+          $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'Secret test & data'
+          $env:SECRET_RECOMP_PACKAGED = '1'
+          Remove-Item Env:MSYS2_ROOT -ErrorAction SilentlyContinue
+          .local/pkg/native/win/python/python.exe -E -B -u -c "import builder; builder.prepare(print, True); builder.prepare(print, True)"
+          if ($LASTEXITCODE) {
+            Get-Content -LiteralPath "$env:LOCALAPPDATA/SecretRecomp/.local/build.log" -Tail 20
+            exit 1
+          }

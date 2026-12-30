@@ -15,9 +15,9 @@ VULKAN_PACKAGES = {
     "vulkan-headers": "ed7e0a87a3292d1665a1c41202d1227679e85bf80aca40b9ad653e0de1a95113",
     "vulkan-loader": "3280a9664681d523bc884ed049481c4c4b802cb4740ead41bb70fcbbb555c2f0",
 }
-FEDORA = "git gcc clang ninja-build glfw-devel SDL3-devel SDL3_ttf vulkan-headers vulkan-loader-devel libshaderc-devel libglvnd-devel bluez-libs-devel alsa-lib-devel"
-ARCH = "git base-devel clang ninja glfw sdl3 sdl3_ttf vulkan-headers vulkan-icd-loader shaderc libglvnd bluez-libs alsa-lib"
-DEBIAN = "git build-essential clang ninja-build libglfw3-dev libsdl3-dev libsdl3-ttf0 libvulkan-dev libshaderc-dev libgl-dev libbluetooth-dev libasound2-dev"
+FEDORA = "gcc clang ninja-build glfw-devel SDL3-devel SDL3_ttf vulkan-headers vulkan-loader-devel libshaderc-devel libglvnd-devel bluez-libs-devel alsa-lib-devel"
+ARCH = "base-devel clang ninja glfw sdl3 sdl3_ttf vulkan-headers vulkan-icd-loader shaderc libglvnd bluez-libs alsa-lib"
+DEBIAN = "build-essential clang ninja-build libglfw3-dev libsdl3-dev libsdl3-ttf0 libvulkan-dev libshaderc-dev libgl-dev libbluetooth-dev libasound2-dev"
 MSYS_URL = "https://github.com/msys2/msys2-installer/releases/download/2026-12-16/msys2-base-x86_64-20261216.sfx.exe"
 MSYS_HASH = "a05733f07e50a41649316ed7d850f50ecaf1750b2a1bfba3fd31f9d9dfe41024"
 
@@ -36,7 +36,7 @@ def download(url, dest, digest, log, *, scratch=None):
         temp.replace(dest)
 
 
-def install_windows(msys, run, log, legacy=False):
+def install_windows(msys, run, log):
     root = msys.parent
     bash = root / "usr/bin/bash.exe"
     pending = root / ".secret-recomp-setup"
@@ -64,7 +64,7 @@ def install_windows(msys, run, log, legacy=False):
     def shell(script):
         run([bash, "-lc", script], root)
     log("Checking MSYS2 and installing CLANG64 packages")
-    requested = WIN_PACKAGES.split() + (["7zip"] if legacy else [])
+    requested = WIN_PACKAGES.split()
     if pending.exists():
         # An inherited HOME or interrupted login can skip MSYS2's first-run
         # trust setup. Use only the keyring shipped in the verified base.
@@ -83,15 +83,12 @@ def install_windows(msys, run, log, legacy=False):
         shell("pacman -U --needed --noconfirm " + " ".join(archives))
     packages = " ".join("mingw-w64-clang-x86_64-" + p for p in requested)
     log("Installing the compiler and graphics libraries")
-    shell("pacman -S --needed --noconfirm " + ("git " if legacy else "") + packages)
+    shell("pacman -S --needed --noconfirm " + packages)
     pending.unlink(missing_ok=True)
 
 
-def install_linux(local, run, log, legacy=False):
+def install_linux(local, run, log):
     log("Installing Linux build dependencies")
-
-    def requested(packages):
-        return [p for p in packages.split() if legacy or p != "git"]
 
     if Path("/run/ostree-booted").exists():
         if not all(shutil.which(t) for t in ("dnf", "rpm", "rpmkeys", "rpm2cpio", "cpio")):
@@ -99,7 +96,7 @@ def install_linux(local, run, log, legacy=False):
         # Fedora Atomic hosts have read-only /usr. Keep development files private.
         sdk = local / "sdk"
         sdk.mkdir(exist_ok=True)
-        packages = [p for p in requested(FEDORA) + ["clang-libs", "clang-resource-filesystem", "libglvnd-core-devel"]
+        packages = [p for p in FEDORA.split() + ["clang-libs", "clang-resource-filesystem", "libglvnd-core-devel"]
                     if subprocess.call(["rpm", "-q", p], stdout=subprocess.DEVNULL)]
         if packages:
             with tempfile.TemporaryDirectory(dir=local) as tmp:
@@ -116,21 +113,19 @@ def install_linux(local, run, log, legacy=False):
                 dest.symlink_to(shared[0])
         return
     if shutil.which("apt-get"):
-        commands = [["apt-get", "update"], ["apt-get", "install", "-y", *requested(DEBIAN)]]
+        commands = [["apt-get", "update"], ["apt-get", "install", "-y", *DEBIAN.split()]]
     elif shutil.which("dnf"):
-        commands = [["dnf", "install", "-y", *requested(FEDORA)]]
+        commands = [["dnf", "install", "-y", *FEDORA.split()]]
     elif shutil.which("pacman"):
-        commands = [["pacman", "-S", "--needed", "--noconfirm", *requested(ARCH)]]
+        commands = [["pacman", "-S", "--needed", "--noconfirm", *ARCH.split()]]
     else:
         raise RuntimeError("No supported package manager. Install the Linux packages in README.md.")
     for command in commands:
         run((["pkexec"] if os.geteuid() else []) + command)
 
 
-def missing(msys, env, legacy=False):
+def missing(msys, env):
     problems = []
-    if legacy and not shutil.which("git", path=env["PATH"]):
-        problems.append("git")
     for exe in ("clang", "ninja", "ld.lld", "llvm-objdump") if WINDOWS else ("clang", "ninja"):
         if WINDOWS:
             if not (msys / "bin" / (exe + ".exe")).is_file():

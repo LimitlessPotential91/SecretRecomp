@@ -8,11 +8,10 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 REVIEW = "launcher/review.json"
 ENGINE = "launcher/engine.json"
-REPOSITORY_ONLY = {"legacy_disc.py", "tests/test_legacy_disc.py"}
 REQUIRED = {"LICENSE", "THIRD_PARTY_NOTICES.md", "DEPENDENCIES.md", "LEGAL.md", "README.md",
             "launcher/windows.c", "launcher/AppRun", "launcher/package.py", "launcher/fetch.py",
             "launcher/compliance.py", "launcher/relink.sh", "licenses/runtime/LGPL2.txt", "launcher/vc.ps1",
-            ENGINE, "installation.py", "builder.py", "dependencies.py", "integrate.py", "Builder.bat", "Builder.sh",
+            ENGINE, "external.py", "installation.py", "builder.py", "dependencies.py", "integrate.py", "Builder.bat", "Builder.sh",
             ".github/workflows/compliance.yml", REVIEW}
 # Match material without storing any proprietary key values. Never log matched content.
 SENSITIVE = re.compile(
@@ -49,6 +48,10 @@ def inspect(name, data):
         data.decode("utf-8")
     except UnicodeDecodeError:
         raise ValueError(f"Non-UTF-8 content in {name}") from None
+    if path.suffix in {".py", ".ps1", ".sh", ".bat", ".c", ".h", ".yml"} or name == "launcher/AppRun":
+        require(not re.search(rb"(?i)dl\.dolphin-emu\.org|encounter[/]nod/releases/download|"
+                              rb"/tools[/]extract_disc|Zontex/wii-recomp\.git", data),
+                f"Prohibited external acquisition path in {name}")
     require(not SENSITIVE.search(data), f"Possible key, LFS pointer or encoded asset in {name}")
     require(not TRANSLATED.search(data), f"Possible translated game code in {name}")
 
@@ -60,15 +63,8 @@ def source_files(root=ROOT):
             "Duplicate or case-conflicting source paths")
     require("PROGRESS.md" not in names, "Exclude development notes from packages")
     require(REQUIRED <= names, "Required legal or build files missing from manifest")
-    require(set(review["repository_only"]) == REPOSITORY_ONLY and names.isdisjoint(REPOSITORY_ONLY),
-            "Legacy code must stay out of packages")
-    for name, digest in review["repository_only"].items():
-        path = root / name
-        if path.exists():
-            require(path.is_file() and path.resolve() == path, f"Invalid repository file {name}")
-            data = path.read_bytes()
-            inspect(name, data)
-            require(sha256(data).hexdigest() == digest, f"Review legacy source {name}")
+    require(not names.intersection({"legacy_disc.py", "tests/test_legacy_disc.py"}),
+            "Legacy download code must stay out of the repository")
     # Check the development log in Git, but never copy it into public bundles.
     log = root / "PROGRESS.md"
     if log.exists():
@@ -76,7 +72,7 @@ def source_files(root=ROOT):
         inspect("PROGRESS.md", log.read_bytes())
     if (root / ".git").exists():
         tracked = subprocess.check_output(["git", "ls-files", "-z", "--cached"], cwd=root)
-        extra = set(tracked.decode().split("\0")[:-1]) - names - REPOSITORY_ONLY - {"PROGRESS.md"}
+        extra = set(tracked.decode().split("\0")[:-1]) - names - {"PROGRESS.md"}
         require(not extra, f"Unreviewed Git paths: {sorted(extra)}")
         # Check the actual staged contents too, even if obscured by working tree edits.
         index = subprocess.check_output(["git", "diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z"],
@@ -84,7 +80,7 @@ def source_files(root=ROOT):
         for name in index:
             staged = subprocess.check_output(["git", "show", ":" + name], cwd=root)
             inspect(name, staged)
-            if name in review["locked"] or name == REVIEW or name in REPOSITORY_ONLY:
+            if name in review["locked"] or name == REVIEW:
                 require(staged == (root / name).read_bytes(), f"Staged review differs from working file {name}")
     files = {}
     for name in sorted(names):
@@ -102,6 +98,8 @@ def source_files(root=ROOT):
     require(pins and all(re.fullmatch(r"(?:runtime|translate)/(?:[a-zA-Z0-9_-]+/)*[a-zA-Z0-9_.-]+", name)
                          and ".." not in name and re.fullmatch("[a-f0-9]{64}", digest)
                          for name, digest in pins.items()), "Invalid engine download list")
+    require(not any(re.search(r"(?i)(?:^|/)(?:tools?|extract_disc|dolphintool|nodtool)(?:/|\.|$)", name)
+                    for name in pins), "Unapproved engine utility")
     # Also catch changes outside the known downloader and packaging scripts.
     imports = set()
     for name, data in files.items():
@@ -110,6 +108,30 @@ def source_files(root=ROOT):
                                       data.decode("utf8")))
     require(sorted(a or b for a, b in imports) == review["imports"], "Review changed dependency imports")
     return files
+
+
+def check_payload(name, data):
+    """Additional content checks on verified interpreter, PE and runtime inputs."""
+    require(not data.startswith((b"RVZ\x01", b"PK\x03\x04", b"\x1f\x8b\x08", b"7z\xbc\xaf",
+                                 b"!<arch>", b"OggS", b"RIFF", b"GIF8", b"\x89PNG", b"Rar!")),
+            f"Unexpected nested binary in {name}")
+    lower = data.lower()
+    for marker in (b"nodtool", b"dolphintool", b"rsre8p", b"extract_disc.py", b"-----begin private key"):
+        require(marker not in lower and marker.decode().encode("utf-16le") not in lower,
+                f"Prohibited payload marker in {name}")
+
+
+def committed(files, root=ROOT):
+    """Release comparisons must refer to the actual commit, including file modes."""
+    require((root / ".git").exists(), "A release requires the Git checkout")
+    require(not subprocess.check_output(["git", "status", "--porcelain", "--untracked-files=normal"], cwd=root),
+            "Commit and review all changes before release")
+    paths = subprocess.check_output(["git", "ls-tree", "-r", "--name-only", "-z", "HEAD"], cwd=root)
+    require(set(paths.decode().split("\0")[:-1]) == set(files) | {"PROGRESS.md"},
+            "Release input list differs from HEAD")
+    for name, data in files.items():
+        require(subprocess.check_output(["git", "show", "HEAD:" + name], cwd=root) == data,
+                f"Candidate source differs from HEAD: {name}")
 
 
 def release_gate(files):

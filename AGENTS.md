@@ -34,6 +34,8 @@ For every development task
 
 - Keep normal setup graphical on Windows and Linux. Validate local input before acquiring tools. Preserve automatic private setup on Atomic Linux and never bypass installation consent or package verification.
 - Keep legacy image handling outside both launcher payloads and the corresponding source bundle. Review the pinned engine file set and all indirect downloads. Do not add disc utilities or supply keys. Reopening a compatible build must allow Play without rebuilding. Keep warm-up optional.
+- Never fetch disc utilities, directly or through upstream helpers, even in development and test scripts. Authenticate external executables before any probe and before use. Preserve tool-free folder imports. Keep image writes in private staging, verify the reviewed container before invoking external writers and validate the entire result before compiler setup.
+- Keep the distinction between ISO header recognition with an existing extraction and direct import of an approved RVZ. Test invalid images, replaced tools, path handling and consent. Never weaken package signature checks to work around a compatibility-layer failure.
 - Exercise cancellation, failed upgrades and recovery in disposable installations. Preserve original game files and user data. Check both compiled launchers, nested payloads, both source companions and SHA256SUMS against the exact commit before any upload. Record native and compatibility-layer results separately.
 - Verify historical withdrawal independently of the tag list. Keep a withdrawal record without secrets. Do not delete refs or rewrite history as a side effect of retiring release assets.
 

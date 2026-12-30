@@ -1,6 +1,6 @@
 # Secret Recomp
 
-**0.2.8-alpha · Private test build · Publication on hold**
+**0.2.9-alpha · Private test build · Publication on hold**
 
 An experimental native Windows and Linux port for **Sonic and the Secret Rings, USA, revision 0** (RSRE8P). SecretRecomp is unofficial and is not affiliated with or endorsed by SEGA or Nintendo.
 
@@ -39,28 +39,40 @@ Bug reports and compatibility feedback are welcome through the GitHub Issues sec
 
 ## Getting started
 
-**There is no cleared 0.2.8-alpha download.** Check [GitHub Releases](https://github.com/LimitlessPotential91/SecretRecomp/releases) for a future reviewed **Pre-release**. Do not use old downloads. The nine previous pre-releases and their 17 assets were withdrawn on 30 December 2026 as a precaution during the licensing review. See the [withdrawal record](LEGAL.md#withdrawal-status) for the verified status. This precaution implies no legal finding.
+**There is no cleared 0.2.9-alpha download.** Check [GitHub Releases](https://github.com/LimitlessPotential91/SecretRecomp/releases) for a future reviewed **Pre-release**. Do not use old downloads. The nine previous pre-releases and their 17 assets were withdrawn on 30 December 2026 as a precaution during the licensing review. See the [withdrawal record](LEGAL.md#withdrawal-status) for the verified status. This precaution implies no legal finding.
 
-The instructions below describe the new launcher. Allow about 15 GB of free space in your account in addition to your input folder. Use an x86-64 PC with AVX2, BMI and FMA, working graphics drivers and internet for initial setup. Python and the graphical interface are included. Your game stays on your computer.
+The instructions below describe the new launcher. Allow about 15 GB of free space in your account in addition to your input folder. For RVZ imports allow 20 GB in addition to the original image. Use an x86-64 PC with AVX2, BMI and FMA, working graphics drivers and internet for initial setup. Python and the graphical interface are included. Your game stays on your computer.
 
 ### Windows
 
 1. When available, download **SecretRecompLauncher.exe** from the reviewed pre-release. Use Windows 10 or 11 x64. Keep the launcher somewhere you can find again.
 2. Double-click it. The launcher uses Windows PowerShell to unpack its own files. If the Microsoft Visual C++ runtime is missing, review the prompt and Microsoft's installer. Windows may request administrator approval. The launcher is unsigned. Verify its origin and respect Windows security warnings.
-3. Follow **Prepare your game** below. Setup uses a private MSYS2 compiler installation. A clean first run on native Windows still needs testing.
+3. For a direct RVZ import, obtain **nodtool-windows-x86_64.exe** yourself from the [official nodtool v2.0.0-alpha.12 release](https://github.com/encounter/nod/releases/tag/v2.0.0-alpha.12). Keep it in a trusted directory. In SecretRecomp select **Choose tool** and select that executable if it was not detected. Skip this step for folder imports.
+4. Follow **Prepare your game** below. Setup uses a private MSYS2 compiler installation. A fresh desktop installation including any Microsoft runtime prompt still needs testing.
 
 ### Linux
 
 1. When available, download **SecretRecompLauncher.AppImage** for x86-64 Linux. In your file manager, right-click the file, open **Properties → Permissions** and allow execution as a program. The optional terminal equivalent is `chmod +x SecretRecompLauncher.AppImage`.
 2. Double-click the file and choose **Run**. A graphical session with X11 or XWayland is required. If FUSE is unavailable, the optional fallback is `./SecretRecompLauncher.AppImage --appimage-extract-and-run` in the download folder.
-3. Follow **Prepare your game** below. On Bazzite and other Fedora Atomic systems the launcher uses DNF and RPM signature checks to install development files in your account. The host needs RPM extraction tools, system headers, compiler support libraries, graphics and audio runtimes. On writable Fedora, Debian-family or Arch systems missing packages may require a PolicyKit prompt. Review the requested changes. Distribution repositories need compatible packages, including SDL 3.2 or later. Graphics drivers remain a system requirement.
+3. For a direct RVZ import, independently obtain **nodtool-linux-x86_64** from the [official nodtool v2.0.0-alpha.12 release](https://github.com/encounter/nod/releases/tag/v2.0.0-alpha.12). In **Properties → Permissions** allow execution and keep write access private to you. In SecretRecomp select **Choose tool** and pick that file if it was not detected. Skip this step for folder imports.
+4. Follow **Prepare your game** below. On Bazzite and other Fedora Atomic systems the launcher uses DNF and RPM signature checks to install development files in your account. The host needs RPM extraction tools, system headers, compiler support libraries, graphics and audio runtimes. On writable Fedora, Debian-family or Arch systems missing packages may require a PolicyKit prompt. Review the requested changes. Distribution repositories need compatible packages, including SDL 3.2 or later. Graphics drivers remain a system requirement.
 
 ### Prepare your game
 
-1. Have a complete, authorised, unmodified **extracted** copy of the US game, revision 0. Open its folder in your file manager. You should see **sys**, **files** and **tmd.bin** together. Use the folder containing all three. Avoid shortcuts, linked files and extra files inside **files**.
-2. Select **Browse**, choose that folder, then **Build Game**. The new launcher cannot open an ISO or RVZ. The historical image route fetched tools with unresolved disc protection and key-handling concerns. If all you have is an image, setup cannot proceed here. Only use an extraction you are authorised to possess and use. Never send us your game.
-3. Wait for setup. It checks the region, revision, program and game contents, makes a private copy, prepares missing build tools, verifies the required runtime and translator files and compiles the game locally. Extraction has already happened before this step. The initial copy and compilation can take several minutes. Counts show progress within the current step.
-4. Select **Play**. Later, reopen the launcher and select **Play** directly. Routine play uses the installed build and does not trigger a download or rebuild. Keep your private game folder, saves, settings and shader caches in place.
+Use only your own legally obtained **Sonic and the Secret Rings, USA, revision 0 (RSRE8P)** where authorised. Keep the original safe. Choose the row matching your input.
+
+| What you have | What to do |
+|---|---|
+| Extracted game files | Select **Browse folder**. Choose the folder containing **sys**, **files** and **tmd.bin** together. Avoid links, shortcuts and extra files inside **files**. No external tool is required. |
+| RVZ | Select **ISO / RVZ** and choose your image. Direct import supports one verified RVZ encoding. The launcher checks the entire file before running the separate tool. Different compression settings can change this fingerprint even for the same game. If prompted, select the matching extracted folder. |
+| ISO | Select **ISO / RVZ**. The launcher identifies the US revision from the header and uses an existing authorised extraction. An ISO alone is insufficient. There is no protected-disc decryption step. |
+
+For paired images, the launcher looks beside the image for a folder with the same base name, a folder named **game**, or the required files directly alongside the image. If needed, choose the folder when prompted. The launcher verifies the contents independently. Header recognition alone does not verify that the folder came from that particular disc.
+
+**nodtool** is a separate optional program. SecretRecomp neither includes nor downloads it. Only the two named upstream x64 builds are accepted. The launcher recognises the official filename or a local program named nodtool in standard search locations. It checks the executable against the upstream SHA-256 before running it, checks its version and remembers your manual selection. **Choose tool** changes the selection. **Detect again** clears it and repeats discovery. DolphinTool is unnecessary.
+
+1. Select **Build Game**. Wait while the launcher checks the data, makes a private copy, prepares missing build tools, verifies the runtime and translator downloads, then generates, compiles and links locally. Keep the internet connection available during initial setup. Counts show progress within each step. Your own input files stay local.
+2. Select **Play**. Later, reopen the same launcher and press **Play** again. You can play offline without the external tool or another build. Keep the installed game folder, saves, settings and caches in place.
 
 **Updating** — close the game and open the newer verified launcher using the same account. Choose **Rebuild from local files** once to apply changes. It reuses the installed game folder. Keep a backup of your saves and settings. A second folder cannot overwrite an existing installation.
 
@@ -68,6 +80,7 @@ The instructions below describe the new launcher. Allow about 15 GB of free spac
 
 ### Help and diagnostics
 
+- **Missing or incompatible tool** — check the operating system, x64 filename, version and permissions. Select the original executable, not an archive, shortcut, wrapper or unrelated utility. A changed file is rejected even at a saved location. Use **Detect again** if you moved it. Folder import and Play work without it.
 - **Invalid game** — check the folder level, region and revision. A changed or incomplete file can fail verification. Keep unrelated files outside the game tree. Do not rename images or change the checks.
 - **Interrupted setup** — select **Cancel build** and wait for the active operation to finish. Reopen and retry after a crash. The launcher rolls back interrupted installation moves. Use **Rebuild from local files** if the private game folder already exists. For a damaged installation, close the game and move only the damaged `build/game` folder somewhere safe before selecting a complete replacement.
 - **Setup failed** — check the internet connection, available space and permission prompts. A checksum failure prevents use of that download. Retry later or report it. Avoid bypassing security checks. If a Windows update stops, wait for the installer to exit before retrying. Report persistent signature failures or a stalled update with the last step shown. Never turn off package signature checks.
@@ -182,7 +195,7 @@ python3 builder.py --rebuild
 python3 builder.py --warmup
 ```
 
-Without `--setup` the source CLI expects an existing compiler and development libraries. The translator and runtime files are still checked and may be downloaded. The repository keeps the historical image adapter separately for review. Its code and tests are excluded from launcher packages and their source ZIP.
+Without `--setup` the source CLI expects an existing compiler and development libraries. The translator and runtime files are still checked and may be downloaded. The same importer is shared with the graphical launchers. The source CLI can also accept an image and an explicit paired folder with `--game-folder`, or an independently installed program with `--tool`. The historical downloader has been removed.
 
 ## Rebuilding the launchers
 

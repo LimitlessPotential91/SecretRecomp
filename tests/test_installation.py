@@ -63,6 +63,15 @@ class InstallationTests(unittest.TestCase):
         self.assertEqual(self.compiler.call_count, 2)
         self.assertFalse((self.local / "pending-install").exists())
 
+    def test_iso_pair_uses_same_validation_and_never_probes_tool(self):
+        image = self.root / "disc & name.ISO"
+        image.write_bytes(self.boot.read_bytes() + bytes(230))
+        with patch.object(builder.external, "probe") as probe:
+            self.build(image, paired=self.source)
+            self.assertTrue(builder.installed())
+            self.assertTrue(image.exists())
+            probe.assert_not_called()
+
     def test_invalid_input_never_installs_dependencies(self):
         for suffix in (".iso", ".rvz"):
             image = self.root / ("bad" + suffix)

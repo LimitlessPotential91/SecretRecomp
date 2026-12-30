@@ -108,11 +108,23 @@ class ComplianceTests(unittest.TestCase):
 
     def test_no_legacy_setup_or_checkout_in_packages(self):
         files = compliance.source_files()
-        self.assertTrue(compliance.REPOSITORY_ONLY.isdisjoint(files))
-        for name in ("builder.py", "installation.py", "dependencies.py", "launcher/AppRun", "launcher/windows.c"):
-            for marker in (b"DolphinTool", b"nodtool", b"extract_disc", b"legacy_disc", b"git fetch"):
+        self.assertNotIn("legacy_disc.py", files)
+        for name in ("builder.py", "external.py", "installation.py", "dependencies.py", "launcher/AppRun", "launcher/windows.c"):
+            for marker in (b"DolphinTool", b"extract_disc", b"legacy_disc", b"git fetch"):
                 self.assertNotIn(marker, files[name])
         self.assertFalse(any("tools/" in name for name in json.loads(files[compliance.ENGINE])))
+
+    def test_disguised_downloads_and_payloads(self):
+        for path in (b"dl." + b"dolphin-emu.org", b"encounter/nod/releases/" + b"download",
+                     b"recomp/tools/" + b"extract_disc.py", b"Zontex/wii-recomp" + b".git"):
+            with self.assertRaisesRegex(ValueError, "acquisition"):
+                compliance.inspect("setup.py", path)
+        for data in (b"MZ" + b"NODTOOL", b"other" + "DolphinTool".encode("utf-16le"),
+                     b"PK\x03\x04", b"rvz" + b"RSRE8P", b"RIFF"):
+            with self.assertRaises(ValueError):
+                compliance.check_payload("python/innocent.txt", data)
+        with self.assertRaisesRegex(ValueError, "checkout"):
+            compliance.committed({}, self.root)
 
     def test_checksums_include_both_launchers_and_both_companions(self):
         names = sorted((package.EXE, package.IMAGE, package.SOURCE, package.RELINK))

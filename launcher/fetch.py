@@ -19,6 +19,13 @@ INPUTS = {
                 "51ce1061f62891598a63d3adefd55d4e6381ac82f2d2dbc7fe352511789831da"),
 }
 
+# Native test runner only. Never part of a launcher.
+WINDOWS_CI = {
+    "zig-win.zip": ("https://files.pythonhosted.org/packages/e0/0c/66f4710aedf5544e15779ff9c6e770322986e15daf9299b1a4df0be19e09/ziglang-0.13.0-py3-none-win_amd64.whl",
+                    "b64b2aa936ebbfeecfbb2611df331a5474edebe1246b98c2f56d6ae4d58b71fc"),
+    "win.tgz": INPUTS["win.tgz"],
+}
+
 # Inputs for the runtime source and relinking companion.
 SOURCES = {
     "type2-runtime-fedfad5.tar.gz": ("https://codeload.github.com/AppImage/type2-runtime/tar.gz/fedfad5",
@@ -44,9 +51,9 @@ def verified(path, digest):
     return path
 
 
-def main():
+def obtain(inputs):
     CACHE.mkdir(parents=True, exist_ok=True)
-    for name, (url, digest) in (INPUTS | SOURCES).items():
+    for name, (url, digest) in inputs.items():
         path = CACHE / name
         if not path.exists():
             print("Downloading", name)
@@ -56,7 +63,8 @@ def main():
                     shutil.copyfileobj(response, stream)
                 verified(tmp, digest).replace(path)
         verified(path, digest)
+    return {name: CACHE / name for name in inputs}
 
 
 if __name__ == "__main__":
-    main()
+    obtain(INPUTS | SOURCES)
