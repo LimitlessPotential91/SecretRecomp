@@ -3,6 +3,7 @@
 // supplies the system ZIP reader. Paths are data, never interpolated into script.
 #include <windows.h>
 #include <wchar.h>
+#include "vc_setup.h"
 int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show) {
     WCHAR path[32768], ps[MAX_PATH];
     DWORD n=GetModuleFileNameW(NULL,path,32768);
@@ -11,7 +12,13 @@ int WINAPI WinMain(HINSTANCE instance, HINSTANCE previous, LPSTR args, int show)
     WCHAR command[] =
       L"powershell.exe -NoLogo -NoProfile -NonInteractive -Command \""
       L"$ErrorActionPreference='Stop';"
-      L"Add-Type -AssemblyName System.IO.Compression.FileSystem;"
+      L"if (!(Test-Path -LiteralPath ([IO.Path]::Combine([Environment]::SystemDirectory,'vcruntime140.dll'))) -or "
+      L"!(Test-Path -LiteralPath ([IO.Path]::Combine([Environment]::SystemDirectory,'vcruntime140_1.dll')))){"
+      L"Add-Type -AssemblyName System.Windows.Forms;"
+      L"if ([Windows.Forms.MessageBox]::Show('Download and install the Microsoft Visual C++ runtime needed by Python?',"
+      L"'SecretRecomp','YesNo') -ne 'Yes'){exit 0};"
+      VC_SETUP
+      L"};Add-Type -AssemblyName System.IO.Compression.FileSystem;"
       L"$file=$env:SECRET_BUNDLE;"
       L"$dst=Join-Path $env:LOCALAPPDATA ('SecretRecomp\\launcher-'+(Get-FileHash -LiteralPath $file).Hash.Substring(0,16));"
       L"if(!(Test-Path -LiteralPath $dst)){"

@@ -22,7 +22,32 @@ __pycache__/
 *.o
 *.so
 *.exe
-!/SecretRecompLauncher.exe
+*.dll
+*.dylib
+*.[Aa]pp[Ii]mage
+*.zip
+*.tar.*
+*.7z
+*.rar
+*.key
+*.keys
+*.tik
+*.tmd
+*.app
+*.gcz
+*.wia
+*.ciso
+*.brres
+*.tpl
+*.bik
+*.thp
+*.brstm
+*.sav
+/game/
+/generated/
+/title-data/
+/saves/
+/SecretRings
 
 # Additional game image formats
 *.gcm

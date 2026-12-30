@@ -1,13 +1,17 @@
 # Secret Recomp
 
-An experimental native Windows and Linux port for **Sonic and the Secret Rings, USA, revision 0**. The builder accepts a local Wii **RVZ or ISO** with disc ID `RSRE8P`. The game and generated game code are excluded from the source package.
+An experimental native Windows and Linux port for **Sonic and the Secret Rings, USA, revision 0**. The builder accepts a local Wii **RVZ or ISO** with disc ID `RSRE8P`. SecretRecomp is unofficial and is not affiliated with or endorsed by SEGA or Nintendo.
+
+**Use only your own lawfully obtained game data and only where you have authority for the steps involved.** Owning a disc alone may not permit imaging, extraction, decryption, modification or recompilation. You are responsible for checking applicable law and licence terms. The builder translates the game locally. It does not supply the game or grant rights to it.
+
+**Publication is on hold.** The [UK legal audit and release findings](LEGAL.md) identify unresolved questions about full translation, disc protection and prior packages. Automatic disc setup can obtain third-party tools containing Wii key material. Read the audit before use. Do not upload images, extracted files, generated code, built games, keys, saves or caches, including in issue attachments. Review logs for private information.
 
 > [!NOTE]
 > **AI-Assisted Development Disclaimer**
 >
 > This project is developed with significant use of AI-assisted coding tools and is primarily a "vibe-coded" passion project.
 >
-> Full releases undergo extensive testing prior to publication. However, pre-release builds undergo less rigorous testing and should generally be considered unstable.
+> Builds are experimental. Stable and pre-release packages have the same distribution checks.
 >
 > Constructive feedback, bug reports, code reviews and community contributions are welcomed and encouraged.
 
@@ -37,14 +41,14 @@ Bug reports and compatibility feedback are welcome through the GitHub Issues sec
 
 ### Single-file launchers
 
-Download the file for your operating system. You need an x86-64 CPU with AVX2, BMI and FMA, a working graphics driver, internet for setup and about 15 GB of free space for the first build. Supply your own USA revision 0 RVZ or ISO. No disc data is uploaded.
+The following describes running a locally built launcher. Published alphas predate the audit and some carry older code than their tags. You need an x86-64 CPU with AVX2, BMI and FMA, a working graphics driver, internet for setup and about 15 GB of free space for the first build. Supply your own USA revision 0 RVZ or ISO. No disc data is uploaded.
 
-- **Windows 10 or 11 x64** — open `SecretRecompLauncher.exe`. The launcher uses Windows PowerShell and extracts its bundled Python and Tk to your local app data. The launcher is unsigned. Only run a copy from a source you trust.
+- **Windows 10 or 11 x64** — open `SecretRecompLauncher.exe`. The launcher uses Windows PowerShell and extracts Python and Tk to local app data. If the system lacks the VC runtime it first offers to install Microsoft's signed redistributable. The launcher is unsigned. Only run a copy from a source you trust.
 - **Linux x86-64** — mark `SecretRecompLauncher.Appimage` executable in file properties or run `chmod +x SecretRecompLauncher.Appimage`, then open it. If FUSE is unavailable, use `./SecretRecompLauncher.Appimage --appimage-extract-and-run`. A graphical session with X11 or XWayland is required for Tk.
 
-Choose **Browse**, select the image and press **Build Game**. Allow the dependency installation prompts. The first build can take several minutes. Press **Play** when it finishes. On later launches, use **Play** directly. Close the game before rebuilding. Keep the launcher open while building.
+For disc setup, choose **Browse**, select the image and press **Build Game**. Allow the dependency installation prompts. The first build can take several minutes. Press **Play** when it finishes. On later launches, use **Play** directly. Close the game before rebuilding. Keep the launcher open while building.
 
-After updating the launcher, use **Build Game** once to apply fixes to an existing installation. **Play** starts the previously built game. Source users can run `python3 builder.py --rebuild` on Linux or `Builder.bat --rebuild` on Windows to reuse the extracted files.
+For a supported extraction already in the launcher's private `build/game`, choose **Rebuild from local files** after updating. This validates `sys/main.dol` and skips DolphinTool and nodtool. Only use a complete, authorised extraction. Other build tools and the runtime source may still be downloaded. For a new disc image use **Build Game**. **Play** starts the previously built game. Source users can run `python3 builder.py --rebuild` on Linux or `Builder.bat --rebuild` on Windows to reuse the extracted files.
 
 The launchers keep game files and tools in a writable per-user directory. On Windows this is `%LOCALAPPDATA%\SecretRecomp`. On Linux it is `$XDG_DATA_HOME/SecretRecomp` or `~/.local/share/SecretRecomp`. The executable is inside `build` and the build log is in `.local/build.log`. The source builder uses the project directory instead. Moving the launcher does not move the game.
 
@@ -85,7 +89,7 @@ sudo dnf install python3-tkinter git gcc clang ninja-build cmake glfw-devel SDL3
 
 ### Command line
 
-Use `python3` on Linux or `Builder.bat` in place of `python3 builder.py` on Windows. Add `--setup` to install missing dependencies. Source CLI builds without this flag use installed packages. Existing Linux setups can still extract with nodtool alone.
+Use `python3` on Linux or `Builder.bat` in place of `python3 builder.py` on Windows. Add `--setup` to install missing dependencies. Source CLI builds without this flag use installed system packages. An image build can still fetch Wii Recomp and nodtool. Existing Linux setups can still extract with nodtool alone.
 
 ```sh
 python3 builder.py --setup "/path/to/game.rvz"
@@ -194,8 +198,18 @@ cc -Isrc -I.local/sdk/usr/include -I.local/work/recomp/runtime -O2 tests/motion.
 
 ## Rebuilding the launchers
 
-On Linux x86-64, use Python 3.12+, GNU utilities and SquashFS tools with Zstandard support. From the source folder run `python3 launcher/fetch.py` then `python3 launcher/package.py`. Packaging uses checksum-pinned [Python standalone builds](https://github.com/astral-sh/python-build-standalone), Zig and the [AppImage type 2 runtime](https://github.com/AppImage/type2-runtime). If the continuous runtime release changes, the checksum check stops packaging until the new runtime has been reviewed. The launcher payload excludes game data, translated code, profiles and build outputs.
+On Linux x86-64 use Python 3.12+, Git and SquashFS tools with Zstandard support. The following creates private candidates in `.local/candidates/`. It leaves existing launcher downloads alone.
+
+```sh
+python3 launcher/compliance.py
+python3 -m unittest discover -s tests
+python3 launcher/fetch.py
+python3 launcher/package.py
+python3 launcher/package.py --check .local/candidates
+```
+
+Packaging uses checksum-pinned inputs. A change to a moving download such as the AppImage runtime stops the build pending provenance and licence review. The [publication gate](LEGAL.md#release-procedure) also checks unresolved risks. Do not publish private candidates.
 
 ## Source and licensing
 
-The integration is GPL-3.0-or-later. See [LICENSE](LICENSE) and [upstream credits](https://github.com/Zontex/wii-recomp/blob/b4ffa87a4efb188340b9a4d87008ef670b576adc/CREDITS.md). No rights to the original game are provided. Keep the disc, `build/` and `.local/` private. The latter two contain extracted data, native game code, generated sources, local tools and saves. Share only the source archive.
+The SecretRecomp integration is GPL-3.0-or-later. See [LICENSE](LICENSE), [third-party terms and source access](THIRD_PARTY_NOTICES.md) and the [dependency inventory](DEPENDENCIES.md). Third-party materials retain their own terms. Keep `build/`, `.local/` and game-derived outputs private. Nothing here limits rights granted under the applicable free software licences.

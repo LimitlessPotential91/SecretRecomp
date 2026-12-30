@@ -175,17 +175,7 @@ def install_vc(local, run, log):
     except OSError:
         pass
     log("Installing Microsoft Visual C++ x64 runtime")
-    script = """
-    $ErrorActionPreference='Stop'
-    $file=Join-Path $pwd 'vc_redist.x64.exe'
-    Invoke-WebRequest -UseBasicParsing https://aka.ms/vs/17/release/vc_redist.x64.exe -OutFile $file
-    $sig=Get-AuthenticodeSignature -LiteralPath $file
-    if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch 'CN=Microsoft Corporation,') {
-        throw 'Invalid Microsoft runtime signature'
-    }
-    $p=Start-Process -FilePath $file -ArgumentList '/install','/passive','/norestart' -Wait -PassThru
-    if ($p.ExitCode -notin 0,3010) { throw ('Microsoft runtime setup failed ' + $p.ExitCode) }
-    """
+    script = (Path(__file__).resolve().parent / "launcher/vc.ps1").read_text(encoding="utf8")
     run([Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe",
          "-NoProfile", "-NonInteractive", "-Command", script], local)
 

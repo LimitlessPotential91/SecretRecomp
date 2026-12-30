@@ -1,4 +1,5 @@
-"""Local builder for Sonic and the Secret Rings (US)."""
+"""Unofficial SecretRecomp builder. Use only game data you are authorised to copy,
+extract and translate. Disc setup may fetch tools containing Wii keys. See LEGAL.md."""
 import argparse
 import hashlib
 import os
@@ -253,6 +254,8 @@ def compile_game(log):
 def build(image, log=print, auto=False):
     if sys.version_info < (3, 10):
         raise RuntimeError("Python 3.10 or later with Tkinter is required.")
+    if not image:
+        check_game(DISC)
     if image:
         image = image.resolve()
         validate(image)
@@ -352,8 +355,11 @@ def gui():
     body = ttk.Frame(win, padding=24)
     body.pack(fill="both", expand=True)
     body.columnconfigure(0, weight=1)
-    ttk.Label(body, text="Sonic and the Secret Rings", font=("TkDefaultFont", 18, "bold")).grid(sticky="w")
-    ttk.Label(body, text="USA   /   RSRE8P     •     Select your RVZ or ISO disc image").grid(sticky="w", pady=(6, 18))
+    ttk.Label(body, text="SecretRecomp  •  Unofficial launcher", font=("TkDefaultFont", 18, "bold")).grid(sticky="w")
+    ttk.Label(body, wraplength=535, text=(
+        "Sonic and the Secret Rings   •   USA / RSRE8P   •   Your RVZ or ISO\n"
+        "Unaffiliated with and not endorsed by SEGA or Nintendo. Use only data you are authorised "
+        "to copy, extract and translate. Disc tools may contain Wii keys. See LEGAL.md.")).grid(sticky="w", pady=(6, 18))
     images = Path(os.environ.get("SECRET_LAUNCH_DIR", ROOT))
     try:
         files = [p for p in images.iterdir() if p.suffix.lower() in {".rvz", ".iso"}]
@@ -394,12 +400,13 @@ def gui():
     def controls(busy=False):
         installed = (OUT / PROGRAM).is_file() and (OUT / TITLE).is_file()
         ready = installed and not busy
+        reuse.config(state="normal" if not busy and (DISC / "sys/main.dol").is_file() else "disabled")
         go.config(state="disabled" if busy else "normal")
         play.config(state="normal" if ready else "disabled")
         warm.config(state="normal" if ready or job else "disabled",
                     text="Cancel warm-up" if job else "Warm up Vulkan")
 
-    def start(warming=False):
+    def start(warming=False, rebuild=False):
         nonlocal job
         if job:
             job.cancel()
@@ -411,7 +418,7 @@ def gui():
             return
         if warming:
             job = Warmup()
-        elif not path.get():
+        elif not rebuild and not path.get():
             choose()
             if not path.get():
                 return
@@ -419,7 +426,7 @@ def gui():
         controls(True)
         progress.config(mode="indeterminate")
         progress.start()
-        threading.Thread(target=worker, args=(Path(path.get()), job), daemon=not warming).start()
+        threading.Thread(target=worker, args=(None if rebuild else Path(path.get()), job), daemon=not warming).start()
 
     def launch(uncached=False):
         nonlocal game
@@ -476,6 +483,8 @@ def gui():
     buttons.grid(row=6, column=0, sticky="w")
     go = ttk.Button(buttons, text="Build Game", command=start)
     go.pack(side="left")
+    reuse = ttk.Button(buttons, text="Rebuild from local files", command=lambda: start(rebuild=True))
+    reuse.pack(side="left", padx=(10, 0))
     warm = ttk.Button(buttons, command=lambda: start(True))
     warm.pack(side="left", padx=10)
     play = ttk.Button(body, text="Play", command=launch)

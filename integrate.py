@@ -27,44 +27,92 @@ def archive_callback(text):
     # and clears the slot. Give the SDK the actual callback instead. It
     # saves r7 on this file request before queueing it. The synchronous
     # branch has a separate call site and keeps its original polling path.
-    submit = " if (1) { cpu.lr = 0x800b62dcu; f_80532e04(); }\n"
-    priority = "cpu.r[8] = (uint32_t)(2);\n"
-    compare = "cpu.cr[0] = cr_compare((int32_t)cpu.r[3], 0);\n"
-    original = ("cpu.r[7] = 0x800b0000u;\n"
-                "cpu.r[7] = cpu.r[7] + (uint32_t)(25172);\n" + priority + submit + compare +
-                " if (cr_bit(2)) { goto L_800b62e8; }\n"
-                "wr32((cpu.r[13] + -20320), cpu.r[27]);\n")
-    direct = "cpu.r[7] = cpu.r[27];\n" + priority + submit + compare
-    return change(text.replace(direct, original), original, direct)
+    return bind_callback(text, "800b62dc")
+
+
+def bind_callback(text, return_pc):
+    """Keep the local priority, submit and result test. Bypass the late publication."""
+    lines = text.splitlines(keepends=True)
+    calls = [i for i, line in enumerate(lines) if f"cpu.lr = 0x{return_pc}u;" in line]
+    if len(calls) != 1:
+        raise RuntimeError("Expected one asynchronous archive request")
+    call, = calls
+    direct = "cpu.r[7] = cpu.r[27];\n"
+    if (call < 2 or call + 1 >= len(lines)
+            or not lines[call - 1].startswith("cpu.r[8] = ")
+            or not lines[call + 1].startswith("cpu.cr[0] = ")):
+        raise RuntimeError("Unexpected archive request arguments or result")
+    if lines[call - 2] == direct:
+        return text
+    # Locate the complete callback argument and its conditional publication
+    # in this translation. Never synthesize the original guest instructions.
+    start = call - 1
+    while start and lines[start - 1].startswith("cpu.r[7] = "):
+        start -= 1
+    if (start != call - 3 or call + 3 >= len(lines)
+            or not lines[call + 2].lstrip().startswith("if (cr_bit(")
+            or not lines[call + 3].startswith("wr32(")
+            or not lines[call + 3].endswith(", cpu.r[27]);\n")):
+        raise RuntimeError("Unexpected archive callback publication")
+    return "".join(lines[:start] + [direct] + lines[call - 1:call + 2] + lines[call + 4:])
+
+
+def local_anchor(body, site):
+    """Select a translated operation inside a named local basic block."""
+    if isinstance(site, str):
+        return site
+    marker, operation = site
+    if body.count(marker) != 1:
+        raise RuntimeError(f"Expected one title marker {marker}")
+    start = body.index(marker)
+    block = re.split(r"\n(?:L_\w+:|void f_)", body[start:], maxsplit=1)[0]
+    match = re.search(r"^" + operation + r"[^;\n]*;", block, re.MULTILINE)
+    if not match:
+        raise RuntimeError(f"Missing local operation at {marker}")
+    return block[:match.end()]
+
+
+def load_register(marker, register, operation):
+    return marker, rf"cpu\.r\[{register}\] = {operation}\("
+
+
+def local_call(return_pc):
+    # The pinned translator writes the return address just before the callee.
+    return f"cpu.lr = 0x{return_pc}u;", r"cpu\.lr = 0x" + return_pc + r"u; f_[0-9a-f]+\(\)"
 
 
 def patch_title(folder):
     # The strap page occupies states 0..2. Keep the original resource setup
     # and continue at the game's next state (the publisher movie).
+    boot = folder / "part0042.c"
+    body = boot.read_text(encoding="utf8")
+    site = local_anchor(body, ("L_8016f298:;", r"cpu\.r\[0\] = \(uint32_t\)\([03]\)(?=;$)"))
+    put(boot, change(body, site, re.sub(r"\(0\);$", "(3);", site)))
+
     # The first player's jump-dash detector reads the forward gesture edge
     # from report byte 51. Preserve the original cooldown and targeting tests.
     patches = {
-        "part0002.c": ("cpu.r[0] = rd8((cpu.r[4] + 51));", "",
+        "part0002.c": (load_register("L_800665c0:;", 0, "rd8"),
                        " extern int pc_dash(unsigned); if (pc_dash(rd32(cpu.r[31]+364))) cpu.r[0] |= 4u;"),
-        "part0016.c": ("void f_800bb7f0(void) { POLL();", "",
+        "part0016.c": ("void f_800bb7f0(void) { POLL();",
                        " extern void pc_sound_event(unsigned,unsigned); pc_sound_event(cpu.r[3],cpu.lr);"),
         # TObjFlyingBottle tests Jump first and lift separately at report
         # byte 51. Leave jumping out, velocity, gravity and bounds to the game.
-        "part0018.c": ("L_800cd74c:;\ncpu.r[0] = rd8s((cpu.r[1] + 99));", "",
+        "part0018.c": (load_register("L_800cd74c:;", 0, "rd8s"),
                        " extern unsigned pc_jar_input(unsigned,unsigned);"
                        " cpu.r[0]=pc_jar_input(rd32(cpu.r[31]+220),cpu.r[0]);"),
-        "part0042.c": ("L_8016f298:;\ncpu.r[0] = (uint32_t)(", "0);", "3);"),
-        "part0044.c": ("void f_8017f5dc(void) { POLL();", "",
+        "part0044.c": ("void f_8017f5dc(void) { POLL();",
                         " extern void pc_options_row(int); pc_options_row(rd32(cpu.r[30]+80));"),
     }
     legacy = " extern void pc_options_tick(void); pc_options_tick();"
-    for name, (anchor, before, after) in patches.items():
+    for name, (anchor, after) in patches.items():
         part = folder / name
         if not part.is_file():
             raise RuntimeError(f"Missing translated title unit {name}")
         body = part.read_text(encoding="utf8").replace(legacy, "")
-        body = body.replace(anchor + after, anchor + before)
-        put(part, change(body, anchor + before, anchor + after))
+        anchor = local_anchor(body, anchor)
+        body = body.replace(anchor + after, anchor)
+        put(part, change(body, anchor, anchor + after))
 
     # Change the title's access checks, not the serialized mission records.
     # Skill ranks run from -1 through 2. Leave the profile writers and
@@ -99,22 +147,17 @@ def patch_title(folder):
         # The launch ring checks a different gesture edge from an air dash.
         # Only consume a buffered press in the ring's ready state. Never
         # inject it into shared reports used by other objects or players.
-        ("part0002.c", "wr32((cpu.r[31] + 668), double_to_single(cpu.f[1]));\n"
-                       "cpu.r[3] = rd32((cpu.r[13] + -20652));\ncpu.r[0] = rd32((cpu.r[31] + 364));\n"
-                       "cpu.r[0] = cpu.r[0] * (uint32_t)(80);\ncpu.r[3] = cpu.r[3] + cpu.r[0];\n"
-                       "cpu.r[0] = rd8((cpu.r[3] + 51));",
+        ("part0002.c", load_register("L_80065a78:;", 0, "rd8"),
          " extern int pc_dash(unsigned); if (pc_dash(rd32(cpu.r[31]+364))) cpu.r[0] |= 4u;"),
         # Levitated Ruin's expanding rings latch the player separately.
         # Add Dash to the local shake test only after the ring is ready.
         # Its animation still determines the launch velocity.
-        ("part0042.c", "wr32s((cpu.r[1] + 200), cpu.r[0]);\n"
-                       "cpu.r[0] = rd8((cpu.r[3] + 60));\n"
-                       "wr8s((cpu.r[1] + 204), cpu.r[0]);",
+        ("part0042.c", ("void f_8017196c(", r"wr8s\(\(cpu\.r\[1\] \+ 204\)"),
          " extern int pc_launch_ring(void); if (!cpu.r[31] && !rd8(cpu.r[30]+108)"
          " && pc_launch_ring()) cpu.r[0]=1;"),
         # Only replace the pitch in the local Night Palace carpet report.
         # The path, limits, horizontal turn and banking stay in the title.
-        ("part0050.c", "cpu.r[0] = rd32((cpu.r[3] + 24));\nwr32s((cpu.r[1] + 144), cpu.r[0]);",
+        ("part0050.c", ("L_801a74dc:;", r"wr32s\(\(cpu\.r\[1\] \+ 144\)"),
          " extern float pc_carpet_axis(void); if (!rd32(cpu.r[31]+424))"
          " wr32s(cpu.r[1]+144,double_to_single(pc_carpet_axis()));"),
         # Service UI cues from the active title thread, including when the
@@ -122,12 +165,12 @@ def patch_title(folder):
         ("part0043.c", "void f_801777b0(void) { POLL();", audio + "0);"),
         # All main-menu input converges on this accept predicate. Use the
         # same live selection as the transition immediately following it.
-        ("part0043.c", "cpu.lr = 0x801777b4u; f_801795bc();",
+        ("part0043.c", local_call("801777b4"),
          " extern int pc_main_blocked(unsigned);"
          " if (cpu.r[3] && pc_main_blocked(rd32(cpu.r[13]-18608))) cpu.r[3]=0;"),
         ("part0023.c", "void f_800f0f10(void) { POLL();", audio + "1);"),
-        ("part0044.c", "cpu.lr = 0x8017f5e0u; f_801795bc();", audio + "0);"),
-        ("part0048.c", "cpu.lr = 0x8019ebd8u; f_80084770();", aspect.format("cpu.r[4]")),
+        ("part0044.c", local_call("8017f5e0"), audio + "0);"),
+        ("part0048.c", local_call("8019ebd8"), aspect.format("cpu.r[4]")),
         ("part0044.c", audio + "0);", aspect.format("-1")),
         ("part0023.c", audio + "1);", aspect.format("-1")),
         # Status is drawn separately above all Adventure pages. The open
@@ -139,30 +182,28 @@ def patch_title(folder):
          " cpu.r[4]=1; f_8023dd4c(); cpu=saved; }"),
         # Let the title bind its usual source/destination clips and sound.
         # Restore the action ID before it can be used by the next input.
-        ("part0043.c", "L_80177950:;\ncpu.r[0] = rd32((cpu.r[13] + -18608));",
+        ("part0043.c", load_register("L_80177950:;", 0, "rd32"),
          " extern unsigned pc_main_move(unsigned*,unsigned*);"
          " unsigned pc_action=pc_main_move(&cpu.r[30],&cpu.r[0]);"
          " wr32(cpu.r[13]-18608,cpu.r[0]);"),
-        ("part0043.c", "cpu.lr = 0x80177a4cu; f_80146fc8();",
+        ("part0043.c", local_call("80177a4c"),
          " wr32(cpu.r[13]-18608,pc_action);"),
         ("part0023.c", "L_800f144c:;",
          " extern unsigned pc_pause_move(unsigned*,unsigned*);"
          " unsigned pc_previous=rd8(cpu.r[30]+32);"
          " unsigned pc_action=pc_pause_move(&pc_previous,&cpu.r[31]);"),
-        ("part0023.c", "unsigned pc_action=pc_pause_move(&pc_previous,&cpu.r[31]);\n"
-         "cpu.r[3] = (uint32_t)(int8_t)cpu.r[31];\ncpu.r[0] = rd8((cpu.r[30] + 32));",
+        ("part0023.c", load_register("L_800f144c:;", 0, "rd8"),
          " cpu.r[0]=pc_previous;"),
-        ("part0023.c", "cpu.lr = 0x800f1520u; f_8023f784(); }\n"
-         "cpu.r[3] = (uint32_t)(int8_t)cpu.r[31];\ncpu.r[0] = rd8((cpu.r[30] + 32));",
+        ("part0023.c", load_register("cpu.lr = 0x800f1520u;", 0, "rd8"),
          " cpu.r[0]=pc_previous;"),
-        ("part0023.c", "cpu.lr = 0x800f15a8u; f_800bb7f0();", " cpu.r[31]=pc_action;"),
+        ("part0023.c", local_call("800f15a8"), " cpu.r[31]=pc_action;"),
         # Mounted catapult. Give the original angle integrator its pull
         # target, then test the launch button at the normal release branch.
         ("part0018.c", "cpu.lr = 0x800cee48u;",
          " if (!rd32(cpu.r[30]+468)) cpu.r[4]=0;"),
-        ("part0004.c", "void f_80072a74(void) { POLL();\ncpu.r[3] = rd32((cpu.r[13] + -19232));",
+        ("part0004.c", load_register("void f_80072a74(", 3, "rd32"),
          sync + " pc_sync_level(cpu.r[3],f_80134db0,0);"),
-        ("part0035.c", "wr32((cpu.r[3] + 68), cpu.r[9]);",
+        ("part0035.c", ("L_80134300:;", r"wr32\(\(cpu\.r\[3\] \+ 68\)"),
          sync + " if (!cpu.r[4]) pc_sync_level(cpu.r[3],f_80134db0,1);"),
         ("part0004.c", "void f_80072c44(void) { POLL();",
          query + " if (cpu.lr!=0x8019daccu && cpu.lr!=0x8019e5b8u && (pc_overrides()&2)) { cpu.r[3]=2; return; }"),
@@ -180,30 +221,30 @@ def patch_title(folder):
          query + " if (cpu.lr==0x8020b428u && (pc_overrides()&2)) { cpu.r[3]=0xffffffffu; return; }"),
         ("part0035.c", "void f_80134334(void) { POLL();",
          level + " if (level && !cpu.r[4] && cpu.lr!=0x8019e784u) { cpu.r[3]=level; return; }"),
-        ("part0044.c", "L_8017a364:;\ncpu.r[4] = cpu.r[3] + cpu.r[9];\ncpu.r[0] = rd8((cpu.r[4] + 4));",
+        ("part0044.c", load_register("L_8017a364:;", 0, "rd8"),
          query + " if (!cpu.r[0] && (pc_overrides()&1)) cpu.r[0]=2;"),
-        ("part0044.c", "L_8017a45c:;\ncpu.r[6] = rd8((cpu.r[5] + 0));",
+        ("part0044.c", load_register("L_8017a45c:;", 6, "rd8"),
          query + " if (!cpu.r[6] && (pc_overrides()&1)) cpu.r[6]=2;"),
         # Mission_get is the fourth notification in the reward sequence.
         # Report an exhausted list only to that popup's iterator.
         ("part0052.c", "void f_801bb544(void) { POLL();",
          query + " if (cpu.lr==0x801b92f0u && (pc_overrides()&1)) { cpu.r[3]=0xffffffffu; return; }"),
-        ("part0056.c", "cpu.r[0] = rd32((cpu.r[3] + 2576));",
+        ("part0056.c", ("L_801d6150:;", r"cpu\.r\[0\] = rd32\(\(cpu\.r\[3\] \+ 2576\)"),
          level + " if (level) cpu.r[0]=level;"),
         # Watch only automatic transitions. A player can legitimately
         # leave the pause menu or the results screen open indefinitely.
         ("part0032.c", "L_80122e10:;", event("Mission goal accepted", True)),
         ("part0022.c", "L_800ef130:;", event("Goal archive requested", True)),
         ("part0022.c", "cpu.lr = 0x800ef540u;", event("Goal archive ready", True)),
-        ("part0022.c", "cpu.lr = 0x800ef8b0u; f_800bb7f0();", event("Results music and cue requested", True)),
+        ("part0022.c", local_call("800ef8b0"), event("Results music and cue requested", True)),
         ("part0029.c", "L_801163ac:;", event("Results alternate intro ready")),
         ("part0029.c", "L_80116474:;", event("Results intro ready")),
         ("part0023.c", "L_800f0d90:;", event("Pause archive requested", True)),
         ("part0023.c", "L_800f0e10:;", event("Pause archive processed")),
-        ("part0023.c", "cpu.lr = 0x800f1020u; f_800bb7f0();", event("Continue selected", True)),
-        ("part0023.c", "cpu.lr = 0x800f1a00u; f_8011a808();", event("Pause dismissed", True)),
-        ("part0023.c", "cpu.lr = 0x800f1874u; f_8011a7e4();", event("Continue animation finished")),
-        ("part0023.c", "cpu.lr = 0x800f1824u; f_8011a7e4();", event("Pause fade finished")),
+        ("part0023.c", local_call("800f1020"), event("Continue selected", True)),
+        ("part0023.c", local_call("800f1a00"), event("Pause dismissed", True)),
+        ("part0023.c", local_call("800f1874"), event("Continue animation finished")),
+        ("part0023.c", local_call("800f1824"), event("Pause fade finished")),
         ("part0033.c", "void f_80126f60(void) { POLL();",
          " extern void pc_archive_complete(int); pc_archive_complete((int32_t)cpu.r[3]);"),
         ("part0033.c", "void f_80127170(void) { POLL();", event("Waiting for archive cleanup", True)),
@@ -222,9 +263,11 @@ def patch_title(folder):
     put(part, part.read_text(encoding="utf8").replace(
         " extern int pc_pause_move(void); if (pc_pause_move()) cpu.cr[0]=0;", ""))
     for name, anchor, suffix in hooks:
-        code = anchor + suffix
         part = folder / name
-        body = part.read_text(encoding="utf8").replace(code, anchor)
+        body = part.read_text(encoding="utf8")
+        anchor = local_anchor(body, anchor)
+        code = anchor + suffix
+        body = body.replace(code, anchor)
         # Replace the whole old hook, including any XP code after it.
         for current, previous in legacy_events.items():
             if suffix.startswith(current):

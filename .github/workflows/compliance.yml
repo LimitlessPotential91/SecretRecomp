@@ -1,0 +1,32 @@
+name: Distribution checks
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check tracked files and run asset-free tests
+        run: |
+          python3 launcher/compliance.py
+          python3 -m unittest discover -s tests
+      - name: Build private candidates from verified upstream archives
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y squashfs-tools
+          python3 launcher/fetch.py
+          python3 launcher/package.py
+      - name: Check candidate set and enforce holds on every tag or release rehearsal
+        run: |
+          mode=--check
+          if [ "$GITHUB_REF_TYPE" = tag ] || [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            mode=--release
+          fi
+          python3 launcher/package.py "$mode" .local/candidates

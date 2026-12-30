@@ -20,6 +20,16 @@
 - Explain the root cause of each confirmed issue and how the implemented changes resolve it.
 - Do not increment the public release version or publish a release unless explicitly instructed.
 
+## Legal, Copyright and Licensing Compliance
+
+For every development task
+
+- Respect applicable copyright, trade mark and software licensing obligations. Assess how new features, tools, downloads and dependencies affect them.
+- Preserve local extraction and recompilation from the user's own appropriate, lawfully obtained game. Never introduce unauthorised game code, translation excerpts, assets, keys or generated outputs, including in examples, fixtures, history or updates.
+- Verify provenance and redistribution rights for new code, dependencies, graphics, icons, fonts and other material. Record versions, sources, modifications, applicable terms and attribution in DEPENDENCIES.md, THIRD_PARTY_NOTICES.md and the licence files. Keep matching source and relinking materials available where required.
+- Follow LEGAL.md. Review the proposed changes and run the repository and package checks. Inspect final contents independently of filenames. Apply the same requirements to stable releases, pre-releases and public launcher updates.
+- Flag unresolved concerns and missing evidence in PROGRESS.md. Block publication while material copyright or licensing risks remain. Do not waive the checks, infer permission from possession, treat a disclaimer as clearance or guarantee legal safety.
+
 ## Progress Persistence and Session Recovery
 
 To minimise lost progress and unnecessary repeated AI usage:
