@@ -8,7 +8,10 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 REVIEW = "launcher/review.json"
 ENGINE = "launcher/engine.json"
-REQUIRED = {"LICENSE", "THIRD_PARTY_NOTICES.md", "DEPENDENCIES.md", "LEGAL.md", "README.md",
+RECORD = "REVIEW.md"
+REQUIRED = {RECORD, "CORRECTIONS.md", "src/prompts.c", "launcher/runtime.py", "launcher/linux.c",
+            "launcher/digest.zig", "launcher/historical.py", "tests/appimage.py",
+            "LICENSE", "THIRD_PARTY_NOTICES.md", "DEPENDENCIES.md", "LEGAL.md", "README.md",
             "launcher/windows.c", "launcher/AppRun", "launcher/package.py", "launcher/fetch.py",
             "launcher/compliance.py", "launcher/relink.sh", "licenses/runtime/LGPL2.txt", "launcher/vc.ps1",
             ENGINE, "external.py", "installation.py", "builder.py", "dependencies.py", "integrate.py", "Builder.bat", "Builder.sh",
@@ -36,7 +39,7 @@ def inspect(name, data):
     require(name == path.as_posix() and not path.is_absolute() and ".." not in path.parts
             and "\\" not in name and ":" not in name, f"Unsafe path {name}")
     require(name in {"LICENSE", ".gitignore", ".gitattributes", "launcher/AppRun", REVIEW, ENGINE}
-            or path.suffix in {".c", ".h", ".comp", ".py", ".md", ".sh", ".bat", ".yml", ".ps1"}
+            or path.suffix in {".c", ".h", ".comp", ".zig", ".py", ".md", ".sh", ".bat", ".yml", ".ps1"}
             or (name.startswith("licenses/") and path.suffix == ".txt"), f"Unexpected file {name}")
     require(not re.search(r"(?i)(^|/)(?:build|game|generated|\.local|saves|title-data|shader-cache)(/|$)"
                           r"|(^|/)(?:title|apploader|(?:m\d+_)?(?:part\d+|functions))\.[ch]$", name),
@@ -48,7 +51,7 @@ def inspect(name, data):
         data.decode("utf-8")
     except UnicodeDecodeError:
         raise ValueError(f"Non-UTF-8 content in {name}") from None
-    if path.suffix in {".py", ".ps1", ".sh", ".bat", ".c", ".h", ".yml"} or name == "launcher/AppRun":
+    if path.suffix in {".py", ".zig", ".ps1", ".sh", ".bat", ".c", ".h", ".yml"} or name == "launcher/AppRun":
         require(not re.search(rb"(?i)dl\.dolphin-emu\.org|encounter[/]nod/releases/download|"
                               rb"/tools[/]extract_disc|Zontex/wii-recomp\.git", data),
                 f"Prohibited external acquisition path in {name}")
@@ -103,6 +106,8 @@ def source_files(root=ROOT):
     # Also catch changes outside the known downloader and packaging scripts.
     imports = set()
     for name, data in files.items():
+        if Path(name).suffix == ".zig":
+            require(re.findall(rb'@import\("([^"]+)"\)', data) == [b"std"], "Review changed Zig imports")
         if Path(name).suffix in {".py", ".c", ".h", ".comp"}:
             imports.update(re.findall(r"(?m)^\s*(?:#\s*include\s*<([^>]+)>|(?:from|import)\s+([\w.]+))",
                                       data.decode("utf8")))
@@ -136,8 +141,13 @@ def committed(files, root=ROOT):
 
 def release_gate(files):
     review = json.loads(files[REVIEW])
-    require(review.get("blockers") == [] and review.get("clearance_record"),
+    require(review.get("blockers") == [] and review.get("clearance_record") == RECORD
+            and RECORD in files and sha256(files[RECORD]).hexdigest() == review.get("locked", {}).get(RECORD),
             f"Publication blocked. See LEGAL.md and {REVIEW}: {review.get('blockers')}")
+    versions = re.findall(rb'^VERSION = "([0-9A-Za-z.-]+)"$', files.get("builder.py", b""), re.M)
+    require(len(versions) == 1 and files[RECORD].startswith(
+        b"# SecretRecomp " + versions[0] + b" distribution review\n"),
+        "Publication blocked. Review the current launcher version in REVIEW.md.")
 
 
 if __name__ == "__main__":

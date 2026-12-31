@@ -1,10 +1,10 @@
 # Secret Recomp
 
-**0.2.9-alpha · Private test build · Publication on hold**
+**0.2.9-alpha · Experimental pre-release**
 
 An experimental native Windows and Linux port for **Sonic and the Secret Rings, USA, revision 0** (RSRE8P). SecretRecomp is unofficial and is not affiliated with or endorsed by SEGA or Nintendo.
 
-Use only your own legally obtained game data and only where you have authority to copy, extract and translate it. Owning a disc alone may not permit those steps. SecretRecomp supplies no game data or rights to the game. Read the [UK copyright review and publication blockers](LEGAL.md) before use. Disc protection, local translation, historical distribution and some component rights remain unresolved.
+Use only your own legally obtained game data and only where you have authority to copy, extract and translate it. Owning a disc alone may not permit those steps. SecretRecomp supplies no game data or rights to the game. Read the [UK copyright and licensing review](LEGAL.md) before use. Disc protection, local translation, historical distribution and some component rights remain unresolved.
 
 > [!NOTE]
 > **AI-Assisted Development Disclaimer**
@@ -26,7 +26,7 @@ Secret Recomp is currently in active development. Bugs, crashes, graphical issue
 | Platform | Testing status |
 |---|---|
 | Linux | 🟡 Experimental |
-| Windows | Launcher startup and compiler setup passed on [Windows Server 2022](https://github.com/LimitlessPotential91/SecretRecomp/actions/runs/52864303522). RVZ import, compilation and Play passed under Wine with a prepared compiler. Windows 10/11 game tests remain open. |
+| Windows | Launcher startup and compiler setup passed on [Windows Server 2022](https://github.com/LimitlessPotential91/SecretRecomp/actions/runs/52864303522). RVZ import, compilation and Play passed under Wine with a prepared compiler. Windows 10/11 gameplay is [pending public testing](#windows-pre-release-testing). |
 
 ### Game mode compatibility
 
@@ -41,7 +41,9 @@ Bug reports and compatibility feedback are welcome through the GitHub Issues sec
 
 ## Getting started
 
-**There is no public 0.2.9-alpha download yet.** We withdrew the nine earlier pre-releases and their 17 assets as a precaution during the licensing review. See the [withdrawal record](LEGAL.md#withdrawal-status). If you have a private test build, start with the launcher you already have. For source checkouts, see [Advanced source builds](#advanced-source-builds).
+**[Download the 0.2.9-alpha launchers](https://github.com/LimitlessPotential91/SecretRecomp/releases/tag/v0.2.9-alpha)** from the pre-release's **Assets** section. You need one launcher. Source packages are for developers and users who want to rebuild the launcher.
+
+**Previously downloaded a build?** We withdrew nine earlier pre-releases and their 17 assets as a precaution on 30 December. See the [licence corrections and matching source information](CORRECTIONS.md). Keep your installed game files, settings and saves when replacing a launcher.
 
 **Already installed?** Open the same launcher and press **Play**. You can play offline. You only need to build again to apply an update or repair the installation.
 
@@ -63,7 +65,7 @@ You need an x86-64 PC with AVX2, BMI and FMA, working graphics drivers and inter
 
 ### 2. Open the launcher
 
-When a reviewed build is available, open [SecretRecomp Releases](https://github.com/LimitlessPotential91/SecretRecomp/releases), expand **Assets** on the new **Pre-release** and choose the file for your system. You only need one launcher.
+Choose the file below that matches your computer. If you verify downloads, compare its SHA-256 with the matching entry in **SHA256SUMS** on the same release page.
 
 #### Windows 10 or 11 (x64)
 
@@ -77,7 +79,7 @@ When a reviewed build is available, open [SecretRecomp Releases](https://github.
 2. Right-click it, open **Properties → Permissions** and allow execution as a program.
 3. Double-click the AppImage and choose **Run**.
 
-You need a graphical session with X11 or XWayland. If your file manager has no execution checkbox, open a terminal in the download folder and run `chmod +x SecretRecompLauncher.AppImage`. If FUSE is unavailable, run `./SecretRecompLauncher.AppImage --appimage-extract-and-run`.
+You need a graphical session with X11 or XWayland. If your file manager has no execution checkbox, open a terminal in the download folder and run `chmod +x SecretRecompLauncher.AppImage`. This version runs without FUSE. It verifies and unpacks about 80 MB in a private temporary directory on each start and removes that directory on normal exit. If your system blocks programs in the temporary directory, open a terminal in the download folder and run `TMPDIR="$HOME" ./SecretRecompLauncher.AppImage`.
 
 ### 3. Set up nodtool for direct RVZ import only
 
@@ -108,6 +110,16 @@ SecretRecomp neither includes nor downloads nodtool. It checks the program’s s
 Windows uses a private MSYS2 compiler installation. The full desktop setup including a missing Microsoft runtime still needs testing. Bazzite and other Fedora Atomic systems use DNF and RPM signature checks to install development files in your account. The host needs RPM extraction tools, system headers, compiler support libraries, graphics and audio runtimes. On writable Fedora, Debian-family or Arch systems, missing packages may require a PolicyKit prompt. Review the requested changes. Distribution repositories need compatible packages, including SDL 3.2 or later. Graphics drivers remain a system requirement.
 
 </details>
+
+### Windows pre-release testing
+
+Windows 10 and 11 gameplay still needs a native desktop test. To help, use your own authorised game data and a separate test account or a backed-up installation.
+
+1. Start the launcher and check that any Microsoft runtime prompt and compiler setup complete normally.
+2. Try importing a folder or the supported RVZ. For RVZ, check that your chosen tool is remembered.
+3. Build the game, press **Play** and enter a mission. Check your keyboard or controller, graphics, saves and settings.
+4. Close and reopen the launcher. Verify **Play** works without rebuilding and your settings and save are intact. Try the optional Vulkan warm-up if supported.
+5. Report your Windows version, GPU, input format, what worked and any error using the instructions below. Keep game data private.
 
 ### Help and diagnostics
 
@@ -230,17 +242,18 @@ Without `--setup` the source CLI expects an existing compiler and development li
 
 ## Rebuilding the launchers
 
-On Linux x86-64 use Python 3.12+, Git and SquashFS tools with Zstandard support. The following creates private candidates in `.local/candidates/`. It leaves existing launcher downloads alone.
+On Linux x86-64 use Python 3.12+, Git and SquashFS tools with gzip support. The following creates private candidates in `.local/candidates/`. It leaves existing launcher downloads alone.
 
 ```sh
 python3 launcher/compliance.py
 python3 -m unittest discover -s tests
 python3 launcher/fetch.py
 python3 launcher/package.py
+python3 tests/appimage.py
 python3 launcher/package.py --check .local/candidates
 ```
 
-On a desktop with Tk, run `python3 tests/gui.py` to check the visible launcher controls. The test uses temporary settings and opens no browser. Packaging uses checksum-pinned inputs. A change to a moving download such as the AppImage runtime stops the build pending provenance and licence review. The [publication gate](LEGAL.md#release-procedure) also checks unresolved risks. Do not publish private candidates.
+On a desktop with Tk, run `python3 tests/gui.py` to check the visible launcher controls. The test uses temporary settings and opens no browser. Packaging compiles the Linux bootstrap from checksum-pinned sources. See [runtime rebuild instructions](THIRD_PARTY_NOTICES.md#linux-runtime-and-user-relinking). The [publication gate](LEGAL.md#release-procedure) verifies the committed source, all five files and the [review record](REVIEW.md) before publication.
 
 ## Source and licensing
 

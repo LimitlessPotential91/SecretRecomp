@@ -5,8 +5,9 @@ import subprocess
 import tempfile
 import unittest
 from zipfile import ZipFile
+from unittest.mock import patch
 
-from launcher import compliance, fetch, package
+from launcher import compliance, fetch, historical, package, runtime
 
 
 class ComplianceTests(unittest.TestCase):
@@ -35,7 +36,9 @@ class ComplianceTests(unittest.TestCase):
             target.write_bytes(data)
         self.assertEqual(compliance.source_files(self.root), files)
         for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "licenses/runtime/LGPL2.txt",
-                     "DEPENDENCIES.md", "dependencies.py", "launcher/fetch.py"):
+                     "DEPENDENCIES.md", "dependencies.py", "launcher/fetch.py", "src/prompts.c",
+                     "launcher/digest.zig", "launcher/linux.c", "launcher/runtime.py", "launcher/historical.py",
+                     "CORRECTIONS.md", "REVIEW.md"):
             path = self.root / name
             path.write_bytes(b"unreviewed")
             with self.assertRaises(ValueError):
@@ -84,6 +87,58 @@ class ComplianceTests(unittest.TestCase):
         for review in ({}, {"blockers": []}, {"blockers": ["rights unresolved"], "clearance_record": "draft"}):
             with self.assertRaises(ValueError):
                 compliance.release_gate({compliance.REVIEW: json.dumps(review)})
+
+    def test_review_record_must_exist_and_match(self):
+        review = {"blockers": [], "clearance_record": compliance.RECORD}
+        payload = {compliance.REVIEW: json.dumps(review), compliance.RECORD: b"altered"}
+        with self.assertRaises(ValueError):
+            compliance.release_gate(payload)
+        record = b"# SecretRecomp 1.2.3-alpha distribution review\n"
+        review["locked"] = {compliance.RECORD: sha256(record).hexdigest()}
+        payload[compliance.REVIEW] = json.dumps(review)
+        with self.assertRaises(ValueError):
+            compliance.release_gate(payload)
+        payload[compliance.RECORD] = record
+        payload["builder.py"] = b'VERSION = "1.2.3-alpha"\n'
+        compliance.release_gate(payload)
+        payload["builder.py"] = b'VERSION = "1.2.4-alpha"\n'
+        with self.assertRaisesRegex(ValueError, "current launcher version"):
+            compliance.release_gate(payload)
+        review["blockers"] = ["pending review"]
+        payload[compliance.REVIEW] = json.dumps(review)
+        with self.assertRaisesRegex(ValueError, "pending review"):
+            compliance.release_gate(payload)
+
+    def test_historical_inputs_are_separate(self):
+        self.assertNotIn("runtime", fetch.INPUTS)
+        self.assertEqual(set(fetch.SOURCES), {"squashfuse-0.5.2.tar.gz", "zlib-1.3.2.tar.gz"})
+        self.assertEqual(set(runtime.UNITS), {runtime.READER, runtime.INFLATE})
+        for old in ("fuse-3.15.0.tar.xz", "type2-runtime-fedfad5.tar.gz", "db-6.0.19.tar.gz"):
+            self.assertIn(old, historical.HISTORICAL)
+            self.assertNotIn(old, fetch.INPUTS | fetch.SOURCES)
+        self.assertNotIn("fuseprivate.c", runtime.source_names(runtime.READER))
+        self.assertNotIn("gzwrite.c", runtime.source_names(runtime.INFLATE))
+        with self.assertRaises(ValueError):
+            historical.collect(self.root)
+
+    def test_historical_kit_validates_sources_and_preserves_destination(self):
+        archive = self.root / "synthetic.txt"
+        archive.write_bytes(b"example")
+        kit = self.root / "kit"
+        inputs = {archive.name: ("unused", sha256(archive.read_bytes()).hexdigest())}
+        with (patch.object(historical, "HISTORICAL", inputs),
+              patch.object(fetch, "obtain", return_value={archive.name: archive})):
+            historical.collect(kit)
+            self.assertEqual((kit / archive.name).read_bytes(), b"example")
+            self.assertTrue((kit / "licenses/runtime/LGPL2.txt").is_file())
+            self.assertTrue((kit / "relink.sh").is_file())
+            archive.write_bytes(b"changed")
+            with self.assertRaises(ValueError):
+                historical.collect(kit)
+            with self.assertRaises(RuntimeError):
+                historical.collect(self.root / "invalid")
+            self.assertFalse((self.root / "invalid").exists())
+            self.assertEqual((kit / archive.name).read_bytes(), b"example")
 
     def test_unexpected_stale_or_missing_release_files(self):
         clean = self.root / "expected"

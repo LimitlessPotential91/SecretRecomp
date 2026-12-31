@@ -1,7 +1,6 @@
 """Build private candidates or compare a whole candidate set with a clean rebuild."""
 import argparse
 from hashlib import sha256
-from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -13,10 +12,11 @@ import tempfile
 from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
 
 if __package__:
-    from . import compliance, fetch
+    from . import compliance, fetch, runtime
 else:
     import compliance
     import fetch
+    import runtime
 
 ROOT = fetch.ROOT
 OUT = ROOT / ".local/candidates"
@@ -60,48 +60,22 @@ def tree(folder):
 
 
 def runtime_sources():
-    archives = {}
-    controls = sha256()
+    """Ship exactly the reader and decompression inputs used by the bootstrap."""
+    selected = {}
     for name, (_, digest) in fetch.SOURCES.items():
+        component = name.removesuffix(".tar.gz")
         path = fetch.verified(fetch.CACHE / name, digest)
-        # The upstream mimalloc source release also contains prebuilt Windows
-        # injection utilities. Linux relinking needs none of its bin/ directory.
-        strip_examples = name.startswith(("mimalloc-", "zstd-"))
-        filtered = BytesIO()
-        with tarfile.open(path) as src, tarfile.open(fileobj=filtered, mode="w") as clean:
-            for member in src:
-                path_parts = Path(member.name)
-                compliance.require(not path_parts.is_absolute() and ".." not in path_parts.parts
-                                   and not member.isdev(), f"Unsafe runtime source entry in {name}")
-                if member.issym() or member.islnk():
-                    tarfile.data_filter(member, "/kit")
-                if name.startswith("mimalloc-") and Path(member.name).parts[1:2] == ("bin",):
-                    continue
-                stream = src.extractfile(member) if member.isfile() else None
-                if stream:
-                    payload = stream.read()
-                    # Preserve the original libfuse archive (including Doxygen
-                    # controls) for upstream verification in the relink script.
-                    if member.name.startswith("fuse-3.15.0/doc/html/") and member.name.endswith(".png"):
-                        controls.update(sha256(payload).digest())
-                        continue
-                    if strip_examples and (member.name.endswith(".png") or
-                                           member.name == "zstd-1.5.6/tests/gzip/hufts-segv.gz"):
-                        continue
-                    compliance.check_payload(member.name, payload)
-                    signature = payload[:4]
-                    compliance.require(not signature.startswith((b"MZ", b"\x7fELF", b"PK\x03", b"!<ar")),
-                                       f"Unexpected binary in {name}")
-                    stream.seek(0)
-                if strip_examples:
-                    clean.addfile(member, stream)
-        if strip_examples:
-            archives[name.removesuffix(".gz")] = filtered.getvalue()
-        else:
-            archives[name] = path.read_bytes()
-    compliance.require(controls.hexdigest() == "14c3c19a1d6af633e508ce193053ac1051bf1539119ff633a8a2f674df58d4e4",
-                       "Unexpected libfuse documentation images")
-    return archives
+        with tarfile.open(path) as src:
+            for part in runtime.source_names(component):
+                key = component + "/" + part
+                entry = src.getmember(key)
+                compliance.require(entry.isfile(), f"Invalid runtime source {key}")
+                data = src.extractfile(entry).read()
+                compliance.check_payload(key, data)
+                data.decode("utf-8")
+                compliance.require(b"\0" not in data, f"Binary runtime source {key}")
+                selected[key] = data
+    return selected
 
 
 def reproducible_stub(path):
@@ -152,8 +126,15 @@ def build(work, dest, files):
     sources = runtime_sources()
     write_zip(dest / SOURCE, files)
     notices = {n: data for n, data in files.items() if n.startswith("licenses/") or
-               n in {"THIRD_PARTY_NOTICES.md", "DEPENDENCIES.md", "LICENSE"}}
-    write_zip(dest / RELINK, {**sources, **notices, "relink.sh": files["launcher/relink.sh"]})
+               n in {"THIRD_PARTY_NOTICES.md", "DEPENDENCIES.md", "LICENSE", "CORRECTIONS.md",
+                     "LEGAL.md", "REVIEW.md", "README.md"}}
+    kit = work / "runtime-source"
+    companions = {name: files["launcher/" + name] for name in ("runtime.py", "linux.c", "digest.zig")}
+    for name, data in (sources | companions).items():
+        path = kit / name
+        path.parent.mkdir(exist_ok=True, parents=True)
+        path.write_bytes(data)
+    write_zip(dest / RELINK, sources | companions | notices)
     # Never trust previously expanded caches. Both platforms get the actual
     # project source including the stub, build scripts, notices and licences.
     build_windows(work, dest, files, inputs["zig.zip"], inputs["win.tgz"])
@@ -168,17 +149,29 @@ def build(work, dest, files):
     (app / "AppRun").chmod(0o755)
     (app / ".DirIcon").symlink_to("secret.svg")
     fs = work / "app.sqfs"
-    subprocess.run(["mksquashfs", app, fs, "-root-owned", "-noappend", "-no-progress", "-comp", "zstd",
+    subprocess.run(["mksquashfs", app, fs, "-root-owned", "-noappend", "-no-progress", "-comp", "gzip",
                     "-no-xattrs", "-all-time", "0", "-mkfs-time", "0", "-processors", "1", "-quiet"], check=True)
-    runtime = inputs["runtime"].read_bytes()
-    compliance.check_payload("AppImage runtime", runtime)
+    payload = fs.read_bytes()
+    compliance.require((work / "ziglang/lib/libc/musl/COPYRIGHT").read_bytes() == files["licenses/runtime/musl.txt"],
+                       "Check Zig musl notices")
+    prefix = runtime.build(kit, work / "ziglang/zig", payload, work)
+    compliance.check_payload("AppImage runtime", prefix)
     image = dest / IMAGE
-    image.write_bytes(runtime + fs.read_bytes())
+    image.write_bytes(prefix + payload)
     image.chmod(0o755)
     extracted = work / "inspect"
-    subprocess.run(["unsquashfs", "-quiet", "-no-progress", "-no-xattrs", "-o", str(len(runtime)),
+    subprocess.run(["unsquashfs", "-quiet", "-no-progress", "-no-xattrs", "-o", str(len(prefix)),
                     "-d", extracted, image], check=True)
     compliance.require(tree(extracted) == tree(app), "AppImage contents differ")
+    # Exercise the actual reader as well as independent unsquashfs.
+    subprocess.run([image, "--appimage-extract"], cwd=work, check=True)
+    native = work / "squashfs-root"
+    compliance.require(tree(native) == tree(app), "Runtime extraction differs")
+    for path in app.rglob("*"):
+        if path.is_file() and not path.is_symlink():
+            other = native / path.relative_to(app)
+            compliance.require(bool(path.stat().st_mode & 0o111) == bool(other.stat().st_mode & 0o111),
+                               "File lost or gained execution permission")
 
 
 def checksums(dest):
