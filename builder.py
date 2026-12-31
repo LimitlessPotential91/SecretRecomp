@@ -400,20 +400,19 @@ def gui():
     from tkinter import filedialog, messagebox, ttk
     win = tk.Tk()
     win.title(f"SecretRecomp {VERSION}")
-    win.minsize(590, 280)
-    body = ttk.Frame(win, padding=24)
+    body = ttk.Frame(win, padding=12)
     body.pack(fill="both", expand=True)
     body.columnconfigure(0, weight=1)
-    ttk.Label(body, text="SecretRecomp  •  Unofficial launcher", font=("TkDefaultFont", 18, "bold")).grid(sticky="w")
-    instructions = ("Choose a game folder or ISO/RVZ. A verified RVZ uses independently installed nodtool. "
-                    "ISO and other RVZ copies need the corresponding extracted folder. "
-                    "Folders, Rebuild and Play need no external tool.")
-    ttk.Label(body, wraplength=535, text=(
-        f"Sonic and the Secret Rings   •   RSRE8P   •   {VERSION}\n{instructions}\n"
-        "Use only data you are authorised to copy and translate. Unaffiliated with SEGA or Nintendo."
-    )).grid(columnspan=2, sticky="w", pady=(6, 18))
+    heading = ttk.Frame(body)
+    heading.grid(columnspan=2, sticky="ew")
+    ttk.Label(heading, text="SecretRecomp  •  Unofficial launcher", font=("TkDefaultFont", 17, "bold")).pack(side="left")
+    ttk.Label(body, wraplength=575, text=(
+        f"Sonic and the Secret Rings   •   USA revision 0 (RSRE8P)   •   {VERSION}\n"
+        "ISO and unrecognised RVZ files need a matching extracted folder.\n"
+        "Use authorised copies only. Unaffiliated with SEGA or Nintendo."
+    )).grid(columnspan=2, sticky="w", pady=(4, 8))
     path = tk.StringVar()
-    entry = ttk.Entry(body, textvariable=path, width=55)
+    entry = ttk.Entry(body, textvariable=path, width=40)
     entry.grid(row=2, column=0, sticky="ew")
     pickers = ttk.Frame(body)
     pickers.grid(row=2, column=1, padx=(10, 0))
@@ -432,17 +431,21 @@ def gui():
     image_button = ttk.Button(pickers, text="ISO / RVZ", command=lambda: choose(True))
     image_button.pack(side="left", padx=(6, 0))
 
-    tools = ttk.LabelFrame(body, text="External tool for verified RVZ files", padding=8)
-    tools.grid(row=3, columnspan=2, sticky="ew", pady=(12, 0))
+    tools = ttk.LabelFrame(body, text="nodtool  •  Only needed for direct RVZ import", padding=8)
+    tools.grid(row=3, columnspan=2, sticky="ew", pady=(8, 0))
     tools.columnconfigure(0, weight=1)
     tool_status = tk.StringVar()
-    ttk.Label(tools, textvariable=tool_status, wraplength=400).grid(row=0, column=0, sticky="w")
+    ttk.Label(tools, textvariable=tool_status, wraplength=545).grid(row=0, columnspan=3, sticky="w")
 
     def refresh_tool():
         try:
             tool = external.discover(LOCAL)
-            tool_status.set(f"Verified nodtool {external.VERSION}  •  {tool}" if tool else
-                            f"Missing nodtool. Obtain {external.ASSET} separately, then choose it here.")
+            if tool:
+                tool_status.set(f"Verified {external.VERSION}  •  {tool.name}")
+            elif WINDOWS:
+                tool_status.set(f"Save {external.ASSET} in its own folder, then select Choose tool.")
+            else:
+                tool_status.set(f"Save {external.ASSET} in Downloads, allow execution, then select Detect again.")
         except ValueError as exc:
             tool_status.set(str(exc))
 
@@ -463,22 +466,33 @@ def gui():
         except OSError as exc:
             messagebox.showerror("Cannot reset tool selection", str(exc))
 
+    def open_release():
+        try:
+            if WINDOWS:
+                os.startfile(external.UPSTREAM)
+            else:
+                subprocess.Popen(["/usr/bin/xdg-open", external.UPSTREAM],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            messagebox.showinfo("Official nodtool release", external.UPSTREAM)
+
+    release = ttk.Button(tools, text="Open official release", command=open_release)
+    release.grid(row=1, column=0, sticky="w", pady=(6, 0))
     select_tool = ttk.Button(tools, text="Choose tool", command=configure)
-    select_tool.grid(row=0, column=1)
+    select_tool.grid(row=1, column=1, pady=(6, 0))
     reset = ttk.Button(tools, text="Detect again", command=reset_tool)
-    reset.grid(row=0, column=2, padx=(5, 0))
-    url = ttk.Entry(tools, width=65)
+    reset.grid(row=1, column=2, padx=(5, 0), pady=(6, 0))
+    url = ttk.Entry(tools, width=60)
     url.insert(0, external.UPSTREAM)
     url.config(state="readonly")
-    url.grid(row=1, columnspan=3, sticky="ew", pady=(5, 0))
-    ttk.Label(body, wraplength=535, text=(
-        "Optional Vulkan warm-up prepares built-in shaders and pipelines seen during earlier play. "
-        "New effects can still compile in game. OpenGL prepares its programs during Play."
-    )).grid(row=4, columnspan=2, sticky="w", pady=(14, 0))
-    status = tk.StringVar(value="Build Game installs missing tools and may request system approval. Your game data stays local.")
-    ttk.Label(body, textvariable=status, wraplength=535, width=60).grid(row=5, columnspan=2, sticky="w", pady=14)
+    url.grid(row=2, columnspan=3, sticky="ew", pady=(6, 0))
+    ttk.Label(body, wraplength=575, text=(
+        "Optional Vulkan warm-up prepares known shaders and pipelines."
+    )).grid(row=4, columnspan=2, sticky="w", pady=(6, 0))
+    status = tk.StringVar(value="Build Game may request approval to install missing tools.")
+    ttk.Label(body, textvariable=status, wraplength=575).grid(row=5, columnspan=2, sticky="w", pady=6)
     progress = ttk.Progressbar(body, mode="indeterminate")
-    progress.grid(row=6, columnspan=2, sticky="ew", pady=(0, 18))
+    progress.grid(row=6, columnspan=2, sticky="ew", pady=(0, 10))
     events = queue.Queue()
     job = None
     preparing = False
@@ -510,7 +524,7 @@ def gui():
 
     def controls(busy=False):
         ready = not busy and installed()
-        for widget in (entry, browse, image_button, select_tool, reset):
+        for widget in (entry, browse, image_button, release, select_tool, reset):
             widget.config(state="disabled" if busy else "normal")
         reuse.config(state="normal" if not busy and (DISC / "sys/main.dol").is_file() else "disabled")
         can_cancel = preparing
@@ -525,7 +539,7 @@ def gui():
         if preparing:
             cancelled.set()
             go.config(state="disabled")
-            status.set("Stopping after the current operation finishes. Please keep this window open.")
+            status.set("Stopping after the current operation. Please keep this window open.")
             return
         if job:
             job.cancel()
@@ -623,21 +637,21 @@ def gui():
         win.after(50, update)
 
     buttons = ttk.Frame(body)
-    buttons.grid(row=7, column=0, sticky="w")
+    buttons.grid(row=7, columnspan=2, sticky="ew")
     go = ttk.Button(buttons, text="Build Game", command=start)
     go.pack(side="left")
     reuse = ttk.Button(buttons, text="Rebuild from local files", command=lambda: start(rebuild=True))
     reuse.pack(side="left", padx=(10, 0))
     warm = ttk.Button(buttons, command=lambda: start(True))
     warm.pack(side="left", padx=10)
-    play = ttk.Button(body, text="Play", command=launch)
-    play.grid(row=7, column=1)
+    play = ttk.Button(buttons, text="Play", command=launch)
+    play.pack(side="right")
 
     def show_logs():
         messagebox.showinfo("Diagnostic logs", f"Build and setup\n{LOCAL / 'build.log'}\n\n"
                             f"Optional shader warm-up\n{LOCAL / 'warmup.log'}\n\n"
                             "Remove personal paths before sharing error messages.")
-    ttk.Button(body, text="Log locations", command=show_logs).grid(row=8, sticky="w", pady=(10, 0))
+    ttk.Button(heading, text="Log locations", command=show_logs).pack(side="right", padx=(8, 0))
     try:
         with installation.exclusive(LOCAL):
             installation.recover(LOCAL, OUT)
@@ -648,9 +662,21 @@ def gui():
     refresh_tool()
     controls()
     if installed():
-        status.set("Game installed. Select Play. Use Rebuild from local files after updating the launcher.")
+        status.set("Game installed. Select Play. Rebuild only to apply an update.")
     elif DISC.is_dir():
         status.set("Game folder detected. Select Rebuild from local files to finish setup.")
+    # Keep the action row visible at the current system font size. Tk can
+    # otherwise cap its initial geometry, especially without a window manager.
+    def fit(*_):
+        win.minsize(body.winfo_reqwidth(), body.winfo_reqheight())
+
+    def schedule_fit(*_):
+        win.after_idle(fit)
+
+    for variable in (tool_status, status):
+        variable.trace_add("write", schedule_fit)
+    win.update_idletasks()
+    fit()
     win.protocol("WM_DELETE_WINDOW", close)
     update()
     win.mainloop()

@@ -65,6 +65,18 @@ class ExternalTests(unittest.TestCase):
         self.run.assert_not_called()
         self.popen.assert_not_called()
 
+    def test_downloads_detection_and_actual_platform_banner(self):
+        downloads = self.root / "Downloads"
+        downloads.mkdir()
+        tool = self.tool.rename(downloads / self.tool.name)
+        self.assertEqual(external.discover(self.local), tool)
+        self.run.assert_not_called()
+        self.run.return_value.stdout = f"{tool.name} {external.VERSION} {'a'*40}\n".encode()
+        external.save(self.local, tool)
+        self.run.return_value.stdout = f"other-tool {external.VERSION}\n".encode()
+        with self.assertRaisesRegex(ValueError, "version"):
+            external.probe(tool, self.local)
+
     def test_save_change_and_recheck(self):
         external.save(self.local, self.tool)
         self.assertEqual(self.run.call_args.args[0], [self.tool, "--version"])
@@ -84,7 +96,11 @@ class ExternalTests(unittest.TestCase):
         for path in (self.root, self.root / "absent", Path("relative")):
             with self.assertRaises(ValueError):
                 external.save(self.local, path)
-        if not external.WINDOWS:
+        if external.WINDOWS:
+            (self.root / "unexpected.DlL").touch()
+            with self.assertRaisesRegex(ValueError, "adjacent DLLs"):
+                external.probe(self.tool, self.local)
+        else:
             link = self.root / "linked"
             link.symlink_to(self.tool)
             self.tool.chmod(0o777)

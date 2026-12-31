@@ -44,6 +44,8 @@ def check_tool(path):
                 or hashlib.sha256(path.read_bytes()).hexdigest() != DIGEST):
             raise ValueError(f"Incompatible or changed tool. Select the official {ASSET} v{VERSION}. "
                              "On Linux remove group and public write permission.")
+        if WINDOWS and any(p.name.lower().endswith(".dll") for p in path.parent.iterdir()):
+            raise ValueError("Place nodtool in its own folder without adjacent DLLs, then choose it again.")
         if not os.access(path, os.X_OK):
             raise ValueError("Allow execution in the file's Properties → Permissions, then choose it again.")
     except OSError as exc:
@@ -65,8 +67,12 @@ def probe(path, local):
                                 stdout=subprocess.PIPE, timeout=10)
     except (OSError, subprocess.TimeoutExpired) as exc:
         raise ValueError("Could not start nodtool. Check execution permissions and your OS version.") from exc
-    if result.returncode or not re.fullmatch(rb"nodtool " + re.escape(VERSION.encode()) +
-                                              rb"(?: [0-9a-f]{40})?", result.stdout.strip()):
+    # nodtool prints argv[0]'s basename, including the upstream platform
+    # suffix. Check that exact name as well as its canonical short name.
+    banner = result.stdout.strip()
+    names = (b"nodtool", path.name.encode("utf8"))
+    version = re.escape(VERSION.encode()) + rb"(?: [0-9a-f]{40})?"
+    if result.returncode or not any(re.fullmatch(re.escape(name) + b" " + version, banner) for name in names):
         raise ValueError(f"Unexpected version. Choose nodtool {VERSION} for this platform.")
 
 
@@ -95,7 +101,7 @@ def discover(local):
         return check_tool(Path(value))
     names = ("nodtool.exe" if WINDOWS else "nodtool", ASSET)
     locations = [Path(p) for p in os.get_exec_path() if p]
-    locations += [Path.home() / ".local/bin", Path.home() / ".cargo/bin"]
+    locations += [Path.home() / ".local/bin", Path.home() / ".cargo/bin", Path.home() / "Downloads"]
     if WINDOWS:
         locations.append(Path(os.environ.get("LOCALAPPDATA", "")) / "Programs/nodtool")
     incompatible = False

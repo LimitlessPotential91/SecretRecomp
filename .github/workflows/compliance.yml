@@ -20,9 +20,16 @@ jobs:
       - name: Build private candidates from verified upstream archives
         run: |
           sudo apt-get update
-          sudo apt-get install -y squashfs-tools
+          sudo apt-get install -y squashfs-tools xvfb xauth
           python3 launcher/fetch.py
           python3 launcher/package.py
+      - name: Test launcher controls with the packaged Linux interpreter
+        run: |
+          cd .local
+          ./candidates/SecretRecompLauncher.AppImage --appimage-extract > /dev/null
+          cd squashfs-root
+          export TCL_LIBRARY="$PWD/python/lib/tcl9.0" TK_LIBRARY="$PWD/python/lib/tk9.0"
+          xvfb-run -a -s "-screen 0 640x480x24" python/bin/python3 -E -B tests/gui.py
       - name: Check candidate set and enforce holds on every tag or release rehearsal
         run: |
           mode=--check
@@ -46,6 +53,8 @@ jobs:
           python -c "from launcher import compliance, fetch, package; a=fetch.obtain(fetch.WINDOWS_CI); d=fetch.CACHE/'native'; d.mkdir(); package.build_windows(d,d,compliance.source_files(),a['zig-win.zip'],a['win.tgz'])"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:LOCALAPPDATA = Join-Path $env:RUNNER_TEMP 'Secret test & data'
+          .local/pkg/native/win/python/python.exe -E -B tests/gui.py
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $expected = python builder.py --version
           $stub = Start-Process -FilePath .local/pkg/native/SecretRecompLauncher.exe -PassThru
           $deadline = (Get-Date).AddMinutes(2)

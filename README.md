@@ -15,6 +15,8 @@ Use only your own legally obtained game data and only where you have authority t
 >
 > Constructive feedback, bug reports, code reviews and community contributions are welcomed and encouraged.
 
+[Installation guide](#getting-started) · [Troubleshooting](#help-and-diagnostics) · [Controls](#controls) · [Report a bug](https://github.com/LimitlessPotential91/SecretRecomp/issues/new)
+
 ## Current Testing Status
 
 Secret Recomp is currently in active development. Bugs, crashes, graphical issues and gameplay inconsistencies may occur.
@@ -24,7 +26,7 @@ Secret Recomp is currently in active development. Bugs, crashes, graphical issue
 | Platform | Testing status |
 |---|---|
 | Linux | 🟡 Experimental |
-| Windows | Launcher startup and compiler setup passed on [Windows Server 2022](https://github.com/LimitlessPotential91/SecretRecomp/actions/runs/52864303522). The game ran under Wine. Windows 10/11 game tests remain open. |
+| Windows | Launcher startup and compiler setup passed on [Windows Server 2022](https://github.com/LimitlessPotential91/SecretRecomp/actions/runs/52864303522). RVZ import, compilation and Play passed under Wine with a prepared compiler. Windows 10/11 game tests remain open. |
 
 ### Game mode compatibility
 
@@ -39,44 +41,73 @@ Bug reports and compatibility feedback are welcome through the GitHub Issues sec
 
 ## Getting started
 
-**There is no cleared 0.2.9-alpha download.** Check [GitHub Releases](https://github.com/LimitlessPotential91/SecretRecomp/releases) for a future reviewed **Pre-release**. Do not use old downloads. The nine previous pre-releases and their 17 assets were withdrawn on 30 December 2026 as a precaution during the licensing review. See the [withdrawal record](LEGAL.md#withdrawal-status) for the verified status. This precaution implies no legal finding.
+**There is no public 0.2.9-alpha download yet.** We withdrew the nine earlier pre-releases and their 17 assets as a precaution during the licensing review. See the [withdrawal record](LEGAL.md#withdrawal-status). If you have a private test build, start with the launcher you already have. For source checkouts, see [Advanced source builds](#advanced-source-builds).
 
-The instructions below describe the new launcher. Allow about 15 GB of free space in your account in addition to your input folder. For RVZ imports allow 20 GB in addition to the original image. Use an x86-64 PC with AVX2, BMI and FMA, working graphics drivers and internet for initial setup. Python and the graphical interface are included. Your game stays on your computer.
+**Already installed?** Open the same launcher and press **Play**. You can play offline. You only need to build again to apply an update or repair the installation.
 
-### Windows
+### 1. Check what you have
 
-1. When available, download **SecretRecompLauncher.exe** from the reviewed pre-release. Use Windows 10 or 11 x64. Keep the launcher somewhere you can find again.
-2. Double-click it. The launcher uses Windows PowerShell to unpack its own files. If the Microsoft Visual C++ runtime is missing, review the prompt and Microsoft's installer. Windows may request administrator approval. The launcher is unsigned. Verify its origin and respect Windows security warnings.
-3. For a direct RVZ import, obtain **nodtool-windows-x86_64.exe** yourself from the [official nodtool v2.0.0-alpha.12 release](https://github.com/encounter/nod/releases/tag/v2.0.0-alpha.12). Keep it in a trusted directory. In SecretRecomp select **Choose tool** and select that executable if it was not detected. Skip this step for folder imports.
-4. Follow **Prepare your game** below. Setup uses a private MSYS2 compiler installation. A fresh desktop installation including any Microsoft runtime prompt still needs testing.
+Use your own legally obtained **Sonic and the Secret Rings, USA revision 0 (RSRE8P)** where authorised. Keep the original safe. SecretRecomp supplies no game files.
 
-### Linux
+| Your input | What to select | Do you need nodtool? |
+|---|---|---|
+| Extracted game folder | **Browse folder** → the folder containing `sys`, `files` and `tmd.bin` together | No |
+| RVZ file | **ISO / RVZ** → your `.rvz` file | Yes for direct import of the verified RVZ. Other RVZ files need a matching extracted folder. |
+| ISO file | **ISO / RVZ** → your `.iso` file, then the matching extracted folder if prompted | No. **An ISO alone cannot install the game.** |
 
-1. When available, download **SecretRecompLauncher.AppImage** for x86-64 Linux. In your file manager, right-click the file, open **Properties → Permissions** and allow execution as a program. The optional terminal equivalent is `chmod +x SecretRecompLauncher.AppImage`.
-2. Double-click the file and choose **Run**. A graphical session with X11 or XWayland is required. If FUSE is unavailable, the optional fallback is `./SecretRecompLauncher.AppImage --appimage-extract-and-run` in the download folder.
-3. For a direct RVZ import, independently obtain **nodtool-linux-x86_64** from the [official nodtool v2.0.0-alpha.12 release](https://github.com/encounter/nod/releases/tag/v2.0.0-alpha.12). In **Properties → Permissions** allow execution and keep write access private to you. In SecretRecomp select **Choose tool** and pick that file if it was not detected. Skip this step for folder imports.
-4. Follow **Prepare your game** below. On Bazzite and other Fedora Atomic systems the launcher uses DNF and RPM signature checks to install development files in your account. The host needs RPM extraction tools, system headers, compiler support libraries, graphics and audio runtimes. On writable Fedora, Debian-family or Arch systems missing packages may require a PolicyKit prompt. Review the requested changes. Distribution repositories need compatible packages, including SDL 3.2 or later. Graphics drivers remain a system requirement.
+The launcher checks the entire RVZ before opening it with nodtool. Only one verified encoding supports direct import. Different compression settings can change the file even for the same game. SecretRecomp does not decrypt protected discs.
 
-### Prepare your game
+For a paired image, put the extracted folder beside the image with the same base name, or call the folder `game`. The launcher also looks for the required files directly beside the image. If it asks, select the folder yourself. It checks the game files independently. An image header alone cannot verify their origin.
 
-Use only your own legally obtained **Sonic and the Secret Rings, USA, revision 0 (RSRE8P)** where authorised. Keep the original safe. Choose the row matching your input.
+You need an x86-64 PC with AVX2, BMI and FMA, working graphics drivers and internet for initial setup. Allow about **15 GB of free space** beyond your original folder, or **20 GB** beyond an RVZ. Both launchers include Python and the graphical interface.
 
-| What you have | What to do |
-|---|---|
-| Extracted game files | Select **Browse folder**. Choose the folder containing **sys**, **files** and **tmd.bin** together. Avoid links, shortcuts and extra files inside **files**. No external tool is required. |
-| RVZ | Select **ISO / RVZ** and choose your image. Direct import supports one verified RVZ encoding. The launcher checks the entire file before running the separate tool. Different compression settings can change this fingerprint even for the same game. If prompted, select the matching extracted folder. |
-| ISO | Select **ISO / RVZ**. The launcher identifies the US revision from the header and uses an existing authorised extraction. An ISO alone is insufficient. There is no protected-disc decryption step. |
+### 2. Open the launcher
 
-For paired images, the launcher looks beside the image for a folder with the same base name, a folder named **game**, or the required files directly alongside the image. If needed, choose the folder when prompted. The launcher verifies the contents independently. Header recognition alone does not verify that the folder came from that particular disc.
+When a reviewed build is available, open [SecretRecomp Releases](https://github.com/LimitlessPotential91/SecretRecomp/releases), expand **Assets** on the new **Pre-release** and choose the file for your system. You only need one launcher.
 
-**nodtool** is a separate optional program. SecretRecomp neither includes nor downloads it. Only the two named upstream x64 builds are accepted. The launcher recognises the official filename or a local program named nodtool in standard search locations. It checks the executable against the upstream SHA-256 before running it, checks its version and remembers your manual selection. **Choose tool** changes the selection. **Detect again** clears it and repeats discovery. DolphinTool is unnecessary.
+#### Windows 10 or 11 (x64)
 
-1. Select **Build Game**. Wait while the launcher checks the data, makes a private copy, prepares missing build tools, verifies the runtime and translator downloads, then generates, compiles and links locally. Keep the internet connection available during initial setup. Counts show progress within each step. Your own input files stay local.
-2. Select **Play**. Later, reopen the same launcher and press **Play** again. You can play offline without the external tool or another build. Keep the installed game folder, saves, settings and caches in place.
+1. Save **SecretRecompLauncher.exe** somewhere you can find again.
+2. Double-click the file. Windows PowerShell unpacks the launcher automatically.
+3. If Microsoft Visual C++ is missing, review the install prompt. Windows may ask for administrator approval. The launcher is unsigned. Verify its origin and respect Windows security warnings.
 
-**Updating** — close the game and open the newer verified launcher using the same account. Choose **Rebuild from local files** once to apply changes. It reuses the installed game folder. Keep a backup of your saves and settings. A second folder cannot overwrite an existing installation.
+#### Linux (x86-64, including Bazzite)
 
-**Optional Vulkan warm-up** — with the game closed, select **Warm up Vulkan**, then **Play**. You may skip this entirely. Warm-up prepares built-in pipelines and known effects from earlier play. New effects can still cause delays. **Cancel warm-up** stops the worker without replacing a complete cache. A failed warm-up offers a one-time launch without shader caching. OpenGL prepares its programs during play.
+1. Save **SecretRecompLauncher.AppImage** somewhere you can find again.
+2. Right-click it, open **Properties → Permissions** and allow execution as a program.
+3. Double-click the AppImage and choose **Run**.
+
+You need a graphical session with X11 or XWayland. If your file manager has no execution checkbox, open a terminal in the download folder and run `chmod +x SecretRecompLauncher.AppImage`. If FUSE is unavailable, run `./SecretRecompLauncher.AppImage --appimage-extract-and-run`.
+
+### 3. Set up nodtool for direct RVZ import only
+
+**Skip this step** for extracted folders, paired images or an existing installation. If the launcher already shows **Verified 2.0.0-alpha.12**, continue to step 4.
+
+1. Click **Open official release**. It opens the [nodtool v2.0.0-alpha.12 release](https://github.com/encounter/nod/releases/tag/v2.0.0-alpha.12) in your browser. If nothing opens, copy the address shown in the launcher.
+2. Under **Assets**, download the file for your system yourself.
+   - **Windows** — save **nodtool-windows-x86_64.exe** in a folder of its own, without other DLLs.
+   - **Linux** — save **nodtool-linux-x86_64** in **Downloads**. In **Properties → Permissions**, allow execution and keep write access private to you.
+3. Return to SecretRecomp. Click **Choose tool** and select the downloaded file. If you used your home folder’s **Downloads** directory, you can also click **Detect again**.
+4. Look for **Verified** and the filename. SecretRecomp remembers a manual selection. If you move the file, use **Choose tool** again.
+
+SecretRecomp neither includes nor downloads nodtool. It checks the program’s size and SHA-256 against the official x64 release before running it and checks its reported version. **Detect again** clears your saved selection and searches standard locations. You do not need DolphinTool.
+
+### 4. Build once and play
+
+1. Select your game using **Browse folder** or **ISO / RVZ** as shown in step 1. For a folder, select the parent of `sys` and `files`. Leave unrelated files outside it.
+2. Click **Build Game**. Keep the internet connected and review any installation prompts. The launcher checks your files, copies what it needs, prepares missing build tools and downloads verified runtime and translator files. It then compiles and installs the game on your computer. Your game data stays local.
+3. Wait for **Build complete**, then click **Play**. Press **Enter** at the title screen. Next time, open the same launcher and press **Play**.
+
+**Optional warm-up** — with the game closed, select **Warm up Vulkan**, wait for it to finish and click **Play**. This prepares built-in shaders and known effects from earlier play. New effects may still cause delays. **Cancel warm-up** keeps the last complete cache. If warm-up fails, you can launch once without shader caching. OpenGL prepares programs during play.
+
+**Updating** — close the game, back up saves and settings, then open the new launcher under the same account. Choose **Rebuild from local files** once to apply changes. This reuses your installed game files. Keep the game folder, saves, settings and caches in place.
+
+<details>
+<summary>What gets installed on my computer?</summary>
+
+Windows uses a private MSYS2 compiler installation. The full desktop setup including a missing Microsoft runtime still needs testing. Bazzite and other Fedora Atomic systems use DNF and RPM signature checks to install development files in your account. The host needs RPM extraction tools, system headers, compiler support libraries, graphics and audio runtimes. On writable Fedora, Debian-family or Arch systems, missing packages may require a PolicyKit prompt. Review the requested changes. Distribution repositories need compatible packages, including SDL 3.2 or later. Graphics drivers remain a system requirement.
+
+</details>
 
 ### Help and diagnostics
 
@@ -209,7 +240,7 @@ python3 launcher/package.py
 python3 launcher/package.py --check .local/candidates
 ```
 
-Packaging uses checksum-pinned inputs. A change to a moving download such as the AppImage runtime stops the build pending provenance and licence review. The [publication gate](LEGAL.md#release-procedure) also checks unresolved risks. Do not publish private candidates.
+On a desktop with Tk, run `python3 tests/gui.py` to check the visible launcher controls. The test uses temporary settings and opens no browser. Packaging uses checksum-pinned inputs. A change to a moving download such as the AppImage runtime stops the build pending provenance and licence review. The [publication gate](LEGAL.md#release-procedure) also checks unresolved risks. Do not publish private candidates.
 
 ## Source and licensing
 

@@ -2,7 +2,7 @@
   "blockers": [
     "Missing historical source and relinking corrections and continuing redistribution evidence for the same LGPL runtime",
     "Unresolved provenance of remaining game hooks and glyphs",
-    "Windows nodtool import and native end-to-end game validation outstanding"
+    "Native Windows end-to-end import, installation and game validation outstanding"
   ],
   "clearance_record": null,
   "files": [
@@ -101,6 +101,7 @@
     "tests/benchmark.py",
     "tests/diagnostics.py",
     "tests/frametimes.py",
+    "tests/gui.py",
     "tests/menus.py",
     "tests/motion.c",
     "tests/prompts.c",
@@ -118,13 +119,13 @@
     "tests/warmup.py"
   ],
   "locked": {
-    ".github/workflows/compliance.yml": "f6f0aa13b5b907b09ae57b26a657bc388d9b5408321558bbac62569bbfdc9043",
+    ".github/workflows/compliance.yml": "cec32c1a1a5b9ada3882cf467a42894ae841f526d7b53c8a30c490ae259d20d0",
     "Builder.bat": "611d5fe01d38a3c08954c662139ec8c480a8212980dab8dfbacd21af81cbdbc8",
     "Builder.sh": "43ede0c3ac9792163fb3a05e4dace308cba3f51d9da3c67ac44840e07d53087a",
-    "DEPENDENCIES.md": "f9568d35d20581264f957709c05e79e5c5fbf87729f0c576a560717228c19bef",
+    "DEPENDENCIES.md": "7c4146fd52dfab0ff439dc6d383c177639f204b479fe9f76949622f6a6bd554d",
     "LICENSE": "e57f1c320b8cf8798a7d2ff83a6f9e06a33a03585f6e065fea97f1d86db84052",
-    "THIRD_PARTY_NOTICES.md": "223c78660afa4940cf0ef240dc92d3c65a88aec3f50adc6c8e5c795c081a8927",
-    "builder.py": "cc5839beec688f2c2778d3c56b841a17094eba2ef8f5dd31bd5c3460159bcb09",
+    "THIRD_PARTY_NOTICES.md": "30a6a4af93ec568350a373e1e6e5804d8123917327cddd8a4c31ca1e0f737366",
+    "builder.py": "cdd5f0c8c8bdd05af4ef82be5a5f9130d992a68d630c9b09ea3a077b0411e332",
     "dependencies.py": "eb3ae37e96c2baff64461c1396f1460c64049191ad7591aa76a162316f54378b",
     "integrate.py": "5d49c5f4d70e505bb08be7ef1267b4d6d49cd6f844af623ab4bba18ab5b9bb82",
     "launcher/AppRun": "d447fec6180ba647c8fb73d1cc3ee60f18a33656dbfc152b9e91ee45f600207f",
@@ -175,7 +176,7 @@
     "installation.py": "2152f81bb304d65792b1577c4a6f8ce5d6025a7da98156ff917e043c57bb6e57",
     "launcher/engine.json": "622f2863b1d752a4d4486ea6323dc075e0b4c98f0eea175d30192ba3bf17da25",
     ".gitattributes": "57c6b85959649ccf4a63d15cb94d7b6822de97021f0302e014ed090287b0a9d4",
-    "external.py": "a1498353128de2fe62903a81436d77b9c9d7250a32bb2c179972a7fd9fcf3db6",
+    "external.py": "b4a71c2eaa2f60decf36dd241892c4b2ded5464045cc947afa9bde64d15511d2",
     "licenses/python/LICENSE.zlib-1.3.1.txt": "845efc77857d485d91fb3e0b884aaa929368c717ae8186b66fe1ed2495753243"
   },
   "imports": [
