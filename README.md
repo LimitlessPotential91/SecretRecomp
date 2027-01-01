@@ -1,6 +1,6 @@
 # Secret Recomp
 
-**0.2.9-alpha · Experimental pre-release**
+**0.2.10-alpha · Experimental pre-release**
 
 An experimental native Windows and Linux port for **Sonic and the Secret Rings, USA, revision 0** (RSRE8P). SecretRecomp is unofficial and is not affiliated with or endorsed by SEGA or Nintendo.
 
@@ -41,7 +41,7 @@ Bug reports and compatibility feedback are welcome through the GitHub Issues sec
 
 ## Getting started
 
-**[Download the 0.2.9-alpha launchers](https://github.com/LimitlessPotential91/SecretRecomp/releases/tag/v0.2.9-alpha)** from the pre-release's **Assets** section. You need one launcher. Source packages are for developers and users who want to rebuild the launcher.
+**[Download the 0.2.10-alpha launchers](https://github.com/LimitlessPotential91/SecretRecomp/releases/tag/v0.2.10-alpha)** from the pre-release's **Assets** section. You need one launcher. Source packages are for developers and users who want to rebuild the launcher.
 
 **Previously downloaded a build?** We withdrew nine earlier pre-releases and their 17 assets as a precaution on 30 December. See the [licence corrections and matching source information](CORRECTIONS.md). Keep your installed game files, settings and saves when replacing a launcher.
 

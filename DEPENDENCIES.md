@@ -1,6 +1,6 @@
 # Dependency inventory
 
-Reviewed 31 December 2026 for 0.2.9-alpha following the 27efc7f audit. “Local” means acquired or used on the user's machine and excluded from public packages. “Bundled” means redistributed by the launcher packager. Versions marked variable are deliberately resolved by the OS, package manager or user. Observations from this checkout are examples, not pins. An unversioned system package cannot be assigned one release-wide version. Capture the actual package manifests again on every supported target before distribution.
+Reviewed 1 January 2027 for 0.2.10-alpha. The renderer now uses the existing compiler’s standard C `float.h` header. No third-party inputs changed since 0.2.9-alpha. “Local” means acquired or used on the user's machine and excluded from public packages. “Bundled” means redistributed by the launcher packager. Versions marked variable are deliberately resolved by the OS, package manager or user. Observations from this checkout are examples, not pins. An unversioned system package cannot be assigned one release-wide version. Capture the actual package manifests again on every supported target before distribution.
 
 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) describes source access and relinking. [launcher/fetch.py](launcher/fetch.py) records exact URLs and SHA-256 pins. [dependencies.py](dependencies.py) is the system package list. [launcher/review.json](launcher/review.json) records the reviewed file set and digests. Terms in upstream files take precedence over this summary.
 

@@ -1,6 +1,10 @@
-# SecretRecomp 0.2.9-alpha distribution review
+# SecretRecomp 0.2.10-alpha distribution review
 
-31 December 2026 · Scope limited to this version and the inputs listed in [launcher/review.json](launcher/review.json).
+1 January 2027 · Scope limited to this version and the inputs listed in [launcher/review.json](launcher/review.json).
+
+## Ring interpolation update
+
+Compared the changes through `f5f973f` with `v0.2.9-alpha`. The shared model matcher and synthetic tests are new project code under GPL-3.0-or-later. The only new header, `float.h`, comes from the existing C toolchain. The remaining changes cover documentation, version metadata and the manifest. The package inputs, engine pins, integration hooks, fonts, launcher runtime and third-party terms are unchanged. The [rendering comparison](RENDERING.md#dinosaur-jungle-rings) reports measurements. Captures, generated game code and private testing tools remain excluded.
 
 ## Linux runtime
 

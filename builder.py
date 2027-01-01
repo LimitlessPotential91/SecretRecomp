@@ -31,7 +31,7 @@ BUILD = WORK / "build"
 OUT = ROOT / "build"
 DISC = OUT / "game"
 REV = installation.REV
-VERSION = "0.2.9-alpha"
+VERSION = "0.2.10-alpha"
 DOL = "3d74fec5c8b80c035feb1b9adda54563548f6cb5c1c8d7d80c1fda6d680443dd"
 WINDOWS = sys.platform == "win32"
 EXT = ".exe" if WINDOWS else ""
