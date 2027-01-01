@@ -210,6 +210,7 @@ Both rendering backends replay the same recorded GX draws. Matched objects can c
 | Draw type | Behaviour between game ticks |
 | --- | --- |
 | Projected shadows | Move the silhouette in light space and the receiving surface's texture projection at the same fraction of the tick as the scene. Identify the projection from the copied colour texture and its position-generated coordinates. |
+| Rings and other repeated models | Use shared camera motion to recognise a stationary centre even when the model rotates, the camera pans or a neighbour disappears. Interpolate from that instance's previous transform when the match is unique and within the movement limit. |
 | Soul orbs, billboards and blended particles | Match immediate triangles and quads and move corresponding corners in camera space. Quads can advance to another atlas cell of the same layout. Texture frames, colour and opacity stay discrete. |
 | Batched weather | Match by batch layout and slot. Reject unusually large jumps when drops wrap around the weather volume. |
 | Scenery, models and other connected geometry | Keep pieces that share a camera together when distinct draws agree on the previous view. Track shadow projections per surface. Preserve skinned vertices and connected strips. |
@@ -219,7 +220,7 @@ Both rendering backends replay the same recorded GX draws. Matched objects can c
 
 Missing history, incompatible draws, large jumps and immediate graphics reads can leave an effect at the original rate. Matching is approximate when identical effects cross or a particle slot is reused. Pause, backend changes and leaving the 3D scene discard gameplay history. A page or aspect change breaks menu continuity.
 
-See the [rendering audit](RENDERING.md) for the Sand Oasis and countdown comparisons, test conditions and remaining platform checks.
+See the [Dinosaur Jungle ring comparison](RENDERING.md#dinosaur-jungle-rings) and the [Sand Oasis and countdown audit](RENDERING.md#sand-oasis) for test conditions and remaining platform checks.
 
 After building on Linux, run the following from the project folder with the SDL development headers installed. The synthetic test checks joined meshes, crossing views, repeated models, shadows, sprite ordering, weather, HUD behaviour, cuts and presentation timing, including delayed polls at 144 Hz.
 

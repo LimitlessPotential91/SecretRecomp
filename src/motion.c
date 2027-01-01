@@ -6,6 +6,7 @@
 #include "motion.h"
 #include "pc.h"
 #include "pc_profile.h"
+#include <float.h>
 #include <math.h>
 #include <stdatomic.h>
 #include <stdlib.h>
@@ -66,7 +67,7 @@ typedef struct { float xyz[3]; } Position;
 typedef struct {
     Matrix current,projection;
     Position anchor;
-    int row,next,projector,group,previous;
+    int row,next,projector,group,previous,independent;
 } Pose;
 enum { BUCKETS=8192, POSES=8192, LIMIT=64*1024*1024 };
 enum { PLAYER, CASTER, MESHES, MESH_VERTICES=16384 };
@@ -515,21 +516,116 @@ static void identify(const Vertex *v,int count,int first,int row) {
     matched+=assign(scene->rigid,past->rigid,id,&scene->head[bucket],past->head[bucket],key,pose_cost);
 }
 
+// Express the model's pivot relative to a rigid reference, removing
+// camera motion without using a vertex that spins around the pivot.
+static Position relative_origin(const Matrix *model,const Matrix *view) {
+    Position p={{0}};
+    for (int i=0;i<12;i+=4) {
+        float d=model->m[i+3]-view->m[i+3];
+        for (int j=0;j<3;j++) p.xyz[j]+=view->m[i+j]*d;
+    }
+    return p;
+}
+
+// Allow for roundoff in the single-precision dot products and
+// subtractions used to recover a common coordinate system.
+static const float roundoff=32*FLT_EPSILON;
+static int same_reference(const Matrix *a,const Matrix *b) {
+    for (int i=0;i<12;i++)
+        if (!(fabsf(a->m[i]-b->m[i])<=roundoff*(1+fabsf(a->m[i])))) return 0;
+    return 1;
+}
+
+static int rigid_view(const Matrix *view) {
+    for (int i=0;i<12;i+=4) for (int j=0;j<=i;j+=4) {
+        float dot=0;
+        for (int k=0;k<3;k++) dot+=view->m[i+k]*view->m[j+k];
+        if (!(fabsf(dot-(i==j))<=roundoff)) return 0;
+    }
+    return 1;
+}
+
+// Identical submissions share one pivot. Leave a key entirely to the
+// existing matcher if it also occurs in a multi-part view or receiver.
+static int instances(const History *frame,unsigned key) {
+    int count=0;
+    for (int i=frame->head[key&(BUCKETS-1)];i;i=frame->rigid[i].link) {
+        if (frame->rigid[i].key!=key) continue;
+        int group=frame->pose[i].group;
+        if (!group || !frame->pose[group].independent) return 0;
+        if (i==group) count++;
+    }
+    return count;
+}
+
+// Repeated display lists can move by more than one instance spacing
+// during a pan. Prefer unique stationary pivots over nearest vertices.
+// Several views (including reflections) may have strong support. Require
+// them to agree if more than one identifies a previous instance.
+static void fixed_instances(const int *views,int count) {
+    if (!count) return;
+    static int fixed[POSES],owner[POSES];
+    memset(fixed,0,(scene->count+1)*sizeof *fixed);
+    memset(owner,0,(past->count+1)*sizeof *owner);
+    for (int i=1;i<=scene->count;i++) {
+        const Pose *p=&scene->pose[i];
+        if (p->group!=i || !p->independent) continue;
+        unsigned key=scene->rigid[i].key;
+        int bucket=key&(BUCKETS-1);
+        int now=instances(scene,key),before=instances(past,key);
+        if (!now || !before || (now==1 && before==1)) continue;
+        for (int v=0;v<count;v++) {
+            const Pose *ref=&scene->pose[views[v]];
+            const Matrix *old=&past->pose[ref->previous].current;
+            Position a=relative_origin(&p->current,&ref->current);
+            // Scale the roundoff allowance for the two matrix products
+            // by the size of the coordinates involved.
+            float scale=1;
+            for (int j=3;j<12;j+=4)
+                scale+=fabsf(ref->current.m[j])+fabsf(old->m[j])+fabsf(p->current.m[j]);
+            float tolerance=roundoff*scale;
+            for (int n=past->head[bucket];n;n=past->rigid[n].link) {
+                const Pose *q=&past->pose[n];
+                if (past->rigid[n].key!=key || q->group!=n) continue;
+                Position b=relative_origin(&q->current,old);
+                if (!(distance2(&a,&b)<=tolerance*tolerance) ||
+                    !compatible(&p->current,&q->current,3)) continue;
+                fixed[i]=fixed[i] && fixed[i]!=n?-1:n;
+                owner[n]=owner[n] && owner[n]!=i?-1:i;
+            }
+        }
+    }
+    for (int i=1;i<=scene->count;i++) {
+        Pose *p=&scene->pose[i];
+        int id=p->group;
+        if (!id || !scene->pose[id].independent) continue;
+        // A new instance may have claimed a survivor's history first.
+        // Give it back without forcing the new one onto a different path.
+        int n=fixed[id],old=p->previous?past->pose[p->previous].group:0;
+        // Apply the jump limit after establishing identity. Otherwise
+        // a fast pan can reject the right model but accept its neighbour.
+        if (n>0 && owner[n]==id) p->previous=isfinite(pose_cost(i,n))?n:0;
+        else if (owner[old]>0 && fixed[owner[old]]==old) p->previous=0;
+    }
+}
+
 // A stage can send the same camera in many separate matrix uploads. A
 // strip's first vertex may be behind the eye, or closer to a second view
 // of the same list than to its own previous position. Keep the common
 // transform together without sharing the strips' textures or projectors.
 static void shared_transforms(void) {
     typedef struct {
-        int link,candidate,balance,total,agree,distinct;
+        int link,candidate,balance,total,agree,distinct,reference,conflict;
         unsigned key;
     } Group;
     static Group groups[POSES];
-    static int head[BUCKETS];
+    static int head[BUCKETS],views[POSES];
+    int count=0;
     memset(head,0,sizeof head);
     for (int i=1;i<=scene->count;i++) {
         Pose *p=&scene->pose[i];
         p->previous=scene->rigid[i].pair;
+        p->independent=p->group && p->projector<0;
         if (!p->group) continue;
         unsigned hash=2166136261u;
         for (int j=0;j<12;j++) hash=mix(hash,p->current.m+j);
@@ -540,7 +636,8 @@ static void shared_transforms(void) {
             id=i;
             groups[id]=(Group){.link=*bucket};
             *bucket=id;
-        }
+        } else if (p->projector>=0 || scene->rigid[id].key!=scene->rigid[i].key)
+            scene->pose[id].independent=0;
         p->group=id;
         if (!p->previous) continue;
         // Find a possible majority among the original one-to-one matches.
@@ -554,8 +651,12 @@ static void shared_transforms(void) {
         Pose *p=&scene->pose[i];
         if (!p->group || !p->previous) continue;
         Group *g=&groups[p->group];
-        if (past->pose[p->previous].group!=g->candidate) continue;
-        if (!g->agree) g->key=scene->rigid[i].key;
+        if (past->pose[p->previous].group!=g->candidate) {
+            if (g->candidate && !same_reference(&past->pose[g->candidate].current,
+                                                &past->pose[p->previous].current)) g->conflict=1;
+            continue;
+        }
+        if (!g->agree) { g->key=scene->rigid[i].key; g->reference=i; }
         g->agree++;
         if (g->key!=scene->rigid[i].key) g->distinct=1;
     }
@@ -563,7 +664,14 @@ static void shared_transforms(void) {
         Pose *p=&scene->pose[i];
         if (!p->group) continue;
         Group *g=&groups[p->group];
-        if (!g->distinct || g->agree*2<=g->total) continue;
+        if (!g->distinct) continue;
+        int majority=g->agree*2>g->total;
+        // Roundoff can split votes across near-identical prior views.
+        // These can verify a pivot, but only an exact majority can
+        // replace a shared surface's transform.
+        if (i==g->reference && g->candidate && (majority || !g->conflict) && rigid_view(&p->current) &&
+            rigid_view(&past->pose[g->candidate].current)) views[count++]=i;
+        if (!majority) continue;
         if (p->previous && past->pose[p->previous].group==g->candidate) continue;
         p->previous=g->candidate;
         // The camera alone does not identify a shadow receiver. Reconnect
@@ -578,6 +686,7 @@ static void shared_transforms(void) {
         }
         scene->rigid[i].pair=found;
     }
+    fixed_instances(views,count);
 }
 
 // The floor samples the colour copy of the silhouette in its ordinary

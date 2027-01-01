@@ -250,6 +250,122 @@ static void scenery(float x,int split,int expected) {
     assert(joints[0][2]==x && joints[0][3]==x+100);
 }
 
+// The same rotating model is submitted once per visible pickup. Its
+// first vertex moves even when the centre is stationary in the world.
+static void pickups(float pan,float angle,const float *centres,int count,int expected) {
+    begin_effects();
+    expected_draws=count+2;
+    gx.xf[0x1026]=0;
+    pc_draw_material(0);
+    for (int i=0;i<expected_draws;i++) {
+        float m[12]={1,0,0,pan,0,1,0,0,0,0,1,-160};
+        Vertex v[3]={0};
+        gx_called_list.address=i<2?300+i:302;
+        if (i>=2) {
+            m[0]=m[10]=cosf(angle);
+            m[2]=sinf(angle);
+            m[8]=-m[2];
+            m[3]+=centres[i-2];
+            m[7]=5;
+            m[11]=-100;
+            v[0].position[0]=2;
+        }
+        pc_sink()->constants_send(CONSTANTS_MATRICES,m,sizeof m);
+        pc_sink()->vertices_send(v,3);
+        pc_sink()->draw(PRIM_STRIP,3);
+    }
+    gx_called_list.address=0;
+    pc_finish_frame(&area);
+    assert(intermediates==expected && draws==expected_draws);
+    for (int i=0;i<count;i++) assert(joints[0][i+2]==pan+centres[i]);
+}
+
+static void repeated_models(void) {
+    rate=60;
+    pickups(0,0,(float[]){0,10,20},3,0);
+    // A newly visible object is nearest the old first one. The last
+    // one has been collected. The two survivors change draw order.
+    pickups(9,.2f,(float[]){-10,10,0},3,1);
+    assert(joints[1][2]==-1);
+    assert(joints[1][3]==14.5f && joints[1][4]==4.5f);
+    assert(fabsf(samples[1][3]-(14.5f+1+cosf(.2f)))<1e-5f);
+    rate=120;
+    pickups(-3,.4f,(float[]){0,10},2,3);
+    for (int i=1;i<=3;i++) {
+        assert(joints[i][2]==9-3*i);
+        assert(joints[i][3]==19-3*i);
+    }
+    // An independently moving pair keeps its normal interpolation.
+    pickups(-3,.5f,(float[]){1,11},2,3);
+    assert(joints[2][2]==-2.5f && joints[2][3]==7.5f);
+    // Both copies of the survivor must use the same prior transform,
+    // even when the previous frame only drew it once.
+    pickups(6,.6f,(float[]){-9,1,1},3,3);
+    assert(joints[2][2]==-3);
+    assert(joints[2][3]==2.5f && joints[2][4]==2.5f);
+    pickups(-3,.7f,(float[]){1},1,3);
+    assert(joints[2][2]==2.5f); // last visible instance
+    pickups(900,.8f,(float[]){1,11},2,0); // cut
+    // Too much motion to interpolate the survivor. An unrelated
+    // neighbour happens to be inside the displacement limit.
+    pickups(936,.9f,(float[]){1},1,3);
+    assert(joints[2][2]==937);
+}
+
+// Four scenery keys share a view now, but previously split their vote
+// evenly. Distinguish upload rounding from genuinely different views.
+static void split_reference(float separation) {
+    rate=60;
+    for (int step=0;step<2;step++) {
+        begin_effects();
+        expected_draws=step?5:6;
+        for (int i=0;i<expected_draws;i++) {
+            gx_called_list.address=i<4?400+i:404;
+            float x=step?9:i<2?0:i<4?separation:10*(i-4);
+            float m[12]={1,0,0,x,0,1,0,i>=4?5:0,0,0,1,-100};
+            Vertex v[3]={0};
+            pc_sink()->constants_send(CONSTANTS_MATRICES,m,sizeof m);
+            pc_sink()->vertices_send(v,3);
+            pc_sink()->draw(PRIM_STRIP,3);
+        }
+        gx_called_list.address=0;
+        pc_finish_frame(&area);
+    }
+    assert(intermediates==1 && joints[0][4]==9);
+    assert(joints[1][0]==4.5f && joints[1][2]==(9+separation)*.5f);
+}
+
+// One view rotates and pans. Another independently supported view can
+// either miss every pivot or point to a different previous instance.
+static void competing_views(int conflict) {
+    for (int step=0;step<2;step++) {
+        begin_effects();
+        expected_draws=step?5:7;
+        float c=step?cosf(.2f):1,s=step?sinf(.2f):0;
+        float pan=step?9:0;
+        float second=step?(conflict?40:32):30;
+        for (int i=0;i<expected_draws;i++) {
+            gx_called_list.address=i<4?500+i:504;
+            float m[12]={c,0,s,pan,0,1,0,0,-s,0,c,-100};
+            if (i>=2) {
+                float x=i<4?second:(step?10:10*(i-4));
+                m[3]+=x*c;
+                if (i>=4) m[7]=5;
+                m[11]-=x*s;
+            }
+            Vertex v[3]={0};
+            pc_sink()->constants_send(CONSTANTS_MATRICES,m,sizeof m);
+            pc_sink()->vertices_send(v,3);
+            pc_sink()->draw(PRIM_STRIP,3);
+        }
+        gx_called_list.address=0;
+        pc_finish_frame(&area);
+    }
+    // With conflicting evidence retain the nearest match, at x=20.
+    assert(intermediates==1);
+    assert(joints[1][4]==(joints[0][4]+(conflict?20:10))*.5f);
+}
+
 static void shadow_pass(float x,int other) {
     begin_effects();
     gx.bp[0x40]=0x17;
@@ -583,6 +699,13 @@ int main(void) {
     assert(joints[1][2]==0); // two prior cameras disagree
     crossing_views(0);
     crossing_views(1);
+    repeated_models();
+    split_reference(0x1p-20f);
+    assert(joints[1][4]==4.5f); // pivot verified despite a split vote
+    split_reference(10);
+    assert(joints[1][4]==9.5f); // conflicting views keep the original match
+    competing_views(0);
+    competing_views(1);
     // First-use preparation must preserve draw order, including when an
     // immediate read drains the frame before a regular present.
     pc_set_samples(30);

@@ -1,6 +1,42 @@
 # Rendering stability and platform parity
 
-Audit of the December 29 changes against `f10e183`. The Sand Oasis terrain gap, countdown split and pause alignment error were reproduced and corrected. Native Windows validation remains open.
+The ring investigation compares against `ea68230`. The December 29 Sand Oasis, countdown and pause menu audit compares against `f10e183`. Native Windows validation remains open.
+
+## Dinosaur Jungle rings
+
+Start **Go for the Goal** with Skill Ring A at 480p, native scale, 16:9, VSync and AA off. During the opening chase, watch the two rows above the boost panels as the camera turns. Advance one displayed image at a time at 60 fps. A ring briefly appears in the gap, then snaps back into line. Both surrounding game frames have a clear gap. The much earlier close pass of a large foreground ring also occurs at 30 fps and in the original game in Dolphin 2612 with OpenGL. That close pass is expected.
+
+### Why a ring changed rows
+
+Each spinning ring uses the same 162-vertex strip and its own transform. The shared model matcher compared the first vertex in camera space. A pan can carry a ring farther than the spacing to its neighbour, and rotation moves that vertex around the centre. As rings entered or left the visible set, a new draw could claim a surviving ring's previous matrix. In one capture the selected centre was 47.41 game units away, while the correct one was within 0.001 after accounting for the camera. Only the interpolated view blended across the two rows.
+
+The vertex rule was present in `8e7883d`, before the recent shared-surface, shadow and pacing changes. The surface correction groups identical matrices. Different rings have different matrices, so that correction alone cannot establish their identity. Source history does not date the first visible occurrence.
+
+For repeated display lists, `src/motion.c` now uses rigid transforms supported by distinct draws in both frames. It subtracts the reference translation from each model origin and applies the transpose of the reference rotation. A stationary pivot then agrees to floating-point precision even as the model spins. Multiple views can supply evidence. A match must be unique in both directions. Identical submissions share a pivot, and a newly visible model loses any claim on a confirmed survivor's history. The existing displacement limit still rejects excessive motion after identity is established.
+
+Moving or ambiguous instances retain the original matching path. Multi-part surfaces, shadow receivers and immediate effects are excluded from the pivot correction. Near-identical prior camera uploads can verify a pivot when rounding splits a vote. Surfaces still require an exact majority. The simulation, visibility list, collision and collection logic, cut detection and rotation blend are unchanged.
+
+### Comparison and controls
+
+Private Linux Vulkan captures used a Radeon RX 7900 XTX. In 478 opening intervals with identical adjacent draw keys and matrices, only ring histories changed. To check those assignments independently, the trace analysis counted centres recurring within 0.1 game unit relative to the opening scenery. This diagnostic threshold is absent from the renderer.
+
+| Opening chase at 60 fps, AA off | Before | After |
+| --- | ---: | ---: |
+| Recurring centres with the correct history | 3,309 | 4,399 |
+| Recurring centres assigned a neighbour | 976 | 0 |
+| Recurring centres without a blend | 141 | 27 |
+| Gold pixels between rows, previous / midpoint / current | 0 / 229 / 0 | 0 / 0 / 0 |
+
+The gap measurement counts pixels in a 36 × 60 box starting at (475, 0) in the 640 × 480 GX image, with R > 85, G > 45, R > G and B < 0.3 × G. It measures one visible jump. Both surrounding images matched byte for byte. In a separate image comparison with identical enclosing frames, 83 of 496 midpoints changed. Unmatched instances can still advance at the game rate, including around respawns.
+
+- **Linux Vulkan** gave the same enclosing images at 30 (interpolation off), 60 and 120 with AA off and Unlimited with FXAA selected. The gap stayed clear in all captured intermediate samples, including the three at 120. These readbacks precede post-processing. A separate post-TAA readback at 60 gave a clear near match. A private Unlimited run simulated 144 Hz and variable 60–144 Hz polls. It skipped an endpoint at the comparison, so it cannot establish an exact image pair. There is no separate interpolation toggle or fixed 144 fps setting.
+- **Linux OpenGL** at 60 with AA off and 4× MSAA gave clear near matches. **Windows builds under Proton 10 Wine** at 60 with AA off gave exact enclosing Vulkan images and a clear midpoint. The OpenGL triplet matched Linux OpenGL byte for byte. The checks used instrumented hosts and offscreen or virtual displays.
+- **Other routes** included steering, jumps, rotation, collection, damage and recovery through the Jungle waterfall and stream, and braking to a stop and resuming in Sand Oasis. The same ring geometry appeared in all three stages. Sand Oasis also showed mistaken assignments before the fix. Its dune test below remained clear. All 533 comparable Levitated Ruin midpoints were byte-identical. Bright soul pickups and collection effects use separate immediate geometry. No corresponding switch was established for them.
+- **Pacing** in a separate uninstrumented Linux Vulkan Levitated Ruin run at 960p, 120, AA off averaged 119.97 display and 29.99 game fps after warm-up. Each of 329 dense frames used one GX submission. The longest dense interval was 35.13 ms.
+
+The erroneous matrix was observable on the CPU before rendering, with AA off. Sampled ring draws had consistent material and texture state, source-alpha blending, a positive-alpha test, front-face culling in GX and LEQUAL with depth writes. Review of geometry submission, vertex and index handling, ordering, lighting, shading, backend state, uploads and synchronisation found no evidence that they caused the jump. The corrected replay uses the same visible draws. No changes to frustum or backface culling, transparency, depth bias, shaders, buffers or temporal history were needed. This comparison does not rule out unrelated rendering faults.
+
+`tests/motion.c` reproduces the pan with synthetic geometry. It also checks competing views, rotation, reordered, repeated and disappearing instances, moving models, split camera votes and the displacement guard. Full-stage runs, native Windows, physical 144 Hz and VRR remain open. Captures and game data stay local.
 
 ## Sand Oasis
 
@@ -57,7 +93,7 @@ The shared presenter centers the selected view using the SDL renderer output siz
 | 1680 × 720 | 960 × 720 | 1280 × 720 |
 | 1011 × 755 | 1007 × 755 | 1011 × 569 |
 
-## Coverage and limits
+## December 29 coverage and limits
 
 - Linux x86-64, Radeon RX 7900 XTX, Mesa RADV and radeonsi. Vulkan offscreen comparisons and Gamescope virtual fullscreen at 1280 × 800, OpenGL Xvfb windows and Gamescope at 1680 × 720. Xvfb alone could not supply exclusive fullscreen or Radeon Vulkan presentation. Fullscreen checks used application captures and window state. Reading the Gamescope desktop itself failed.
 - Sand Oasis included slow-down, stationary and moving sequences. Vulkan Unlimited and FXAA gave clear generated samples at the same turn. TAA gave a clear near match with jitter. The Vulkan probe reads before post-processing. A private Unlimited test simulated 144 Hz then variable polling from 60 to 144 Hz. Samples can be skipped or repeated. There is no dedicated 144 FPS mode or separate interpolation switch. The 30 setting disables interpolation. Physical VRR and 144 Hz monitors were unavailable.
@@ -66,7 +102,7 @@ The shared presenter centers the selected view using the SDL renderer output siz
 - Linux and MSYS2 Clang builds linked successfully. Both use signed char, disabled FP contraction, wrapping integer arithmetic and disabled strict aliasing. The Windows binary ran under Wine using Linux graphics drivers. Native Windows, vendor-specific Windows drivers, per-monitor DPI changes, physical fullscreen and other GPU families remain unverified. No conclusion about native Windows rounding or DPI follows from Wine.
 - OpenGL still reports unsupported early depth writes on alpha-test failure. Some discrete effects such as torch sprites can move out of phase on rapid pans. Ambiguous instances, unseen geometry, menus and cuts can retain the original cadence. Other stages, rare HUD states, alternate languages and every possible settings combination were not exhaustively tested.
 
-## Regression checks and files
+## December 29 regression checks and files
 
 `tests/motion.c` covers near-eye rejection, shared views, disagreement, unsupported history, cuts and crossing receivers with independent projectors. The new joint assertion fails against the old matcher. Strict GCC and Clang with undefined-behavior traps passed with the fix, including the existing shadow, sprite, HUD, pacing and shader-order checks. `tests/test_builder.py` checks that repeat integration installs each aspect hook once. All 23 Python tests, both Vulkan portability modes and the Linux smoke, menus, diagnostics and warm-up scripts passed.
 

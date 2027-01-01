@@ -214,6 +214,7 @@
     "fcntl",
     "fcntl.h",
     "fetch",
+    "float.h",
     "frametimes",
     "ftw.h",
     "hashlib",
